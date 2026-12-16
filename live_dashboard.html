@@ -1,0 +1,742 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Paged KV-Cache Live Allocation Visualizer</title>
+  <style>
+    :root {
+      --bg: #f6f8fb;
+      --card: #ffffff;
+      --border: #dfe5ef;
+      --text: #162033;
+      --muted: #5a677d;
+      --primary: #1f5eff;
+      --accent: #0e9f6e;
+      --warn: #d97706;
+      --danger: #dc2626;
+      --free: #1e293b;
+      --waste: #cbd5e1;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.4;
+    }
+    header {
+      background: #0f172a;
+      color: #f8fafc;
+      padding: 14px 24px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 12px;
+    }
+    header h1 { margin: 0; font-size: 1.15rem; font-weight: 700; letter-spacing: -0.01em; }
+    header .sub { font-size: 0.82rem; color: #94a3b8; margin-top: 2px; }
+    .badge {
+      background: #1e293b;
+      border: 1px solid #334155;
+      color: #e2e8f0;
+      padding: 6px 12px;
+      border-radius: 999px;
+      font-size: 0.78rem;
+      font-weight: 600;
+    }
+    .container { max-width: 1400px; margin: 18px auto; padding: 0 18px 32px; }
+    .tabs { display: flex; gap: 8px; margin-bottom: 16px; flex-wrap: wrap; }
+    .tab-btn {
+      border: 1px solid var(--border);
+      background: var(--card);
+      color: var(--muted);
+      padding: 9px 16px;
+      border-radius: 8px;
+      font-weight: 600;
+      font-size: 0.88rem;
+      cursor: pointer;
+    }
+    .tab-btn.active {
+      background: var(--primary);
+      color: #fff;
+      border-color: var(--primary);
+    }
+    .panel { display: none; }
+    .panel.active { display: block; }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px;
+      box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+      margin-bottom: 16px;
+    }
+    .controls {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+      gap: 12px;
+      align-items: end;
+    }
+    label { display: block; font-size: 0.76rem; font-weight: 600; color: var(--muted); margin-bottom: 4px; }
+    select, input[type="number"] {
+      width: 100%;
+      padding: 7px 10px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      font-size: 0.88rem;
+      background: #fff;
+    }
+    .btn {
+      padding: 8px 14px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: #fff;
+      color: var(--text);
+      font-weight: 600;
+      font-size: 0.85rem;
+      cursor: pointer;
+    }
+    .btn-primary { background: var(--primary); color: #fff; border-color: var(--primary); }
+    .btn-green { background: var(--accent); color: #fff; border-color: var(--accent); }
+    .playback {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+      padding: 12px 16px;
+    }
+    .playback input[type="range"] { flex: 1; min-width: 200px; }
+    .step-pill {
+      font-family: ui-monospace, monospace;
+      background: #eef2ff;
+      color: #1e40af;
+      padding: 4px 10px;
+      border-radius: 6px;
+      font-weight: 700;
+      font-size: 0.85rem;
+    }
+    .grid-2 {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 16px;
+    }
+    @media (max-width: 960px) { .grid-2 { grid-template-columns: 1fr; } }
+    .kpi-row {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 8px;
+      margin: 10px 0 12px;
+    }
+    .kpi {
+      background: #f8fafc;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 10px;
+    }
+    .kpi .k-lbl { font-size: 0.7rem; color: var(--muted); text-transform: uppercase; font-weight: 700; }
+    .kpi .k-val { font-size: 1.05rem; font-weight: 800; margin-top: 2px; }
+    .legend {
+      display: flex;
+      gap: 14px;
+      font-size: 0.78rem;
+      color: var(--muted);
+      flex-wrap: wrap;
+      margin-bottom: 8px;
+    }
+    .swatch {
+      display: inline-block;
+      width: 12px;
+      height: 12px;
+      border-radius: 3px;
+      vertical-align: -2px;
+      margin-right: 5px;
+    }
+    canvas.mem-canvas {
+      width: 100%;
+      height: 220px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--free);
+      display: block;
+    }
+    canvas.chart-canvas {
+      width: 100%;
+      height: 210px;
+      display: block;
+    }
+    .status-banner {
+      margin-top: 8px;
+      padding: 7px 10px;
+      border-radius: 6px;
+      font-size: 0.8rem;
+      font-weight: 600;
+    }
+    .status-ok { background: #ecfdf5; color: #065f46; border: 1px solid #a7f3d0; }
+    .status-warn { background: #fef2f2; color: #991b1b; border: 1px solid #fecaca; }
+    .log-box {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.77rem;
+      background: #0f172a;
+      color: #cbd5e1;
+      border-radius: 8px;
+      padding: 10px 12px;
+      height: 140px;
+      overflow-y: auto;
+    }
+    .table-box {
+      font-family: ui-monospace, monospace;
+      font-size: 0.78rem;
+      background: #f8fafc;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 12px;
+      max-height: 150px;
+      overflow-y: auto;
+    }
+    table.data-tbl { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
+    table.data-tbl th, table.data-tbl td {
+      text-align: left;
+      padding: 8px 10px;
+      border-bottom: 1px solid var(--border);
+    }
+    table.data-tbl th { background: #f8fafc; color: var(--muted); font-size: 0.76rem; text-transform: uppercase; }
+    .block-chip {
+      display: inline-block;
+      padding: 3px 8px;
+      border-radius: 6px;
+      font-family: ui-monospace, monospace;
+      font-size: 0.78rem;
+      font-weight: 700;
+      margin: 2px;
+      color: #fff;
+    }
+  </style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>Paged KV-Cache Live Allocation Visualizer</h1>
+    <div class="sub">Team 2: Manasa B Vasare · Renuka Kagadal · Aditya Gavimath — Traditional Contiguous vs. OS-Style Paged KV Memory</div>
+  </div>
+  <div id="envBadge" class="badge">Detecting hardware...</div>
+</header>
+
+<div class="container">
+  <div class="tabs">
+    <button class="tab-btn active" onclick="switchTab('sim', this)">1. Live Memory Simulator</button>
+    <button class="tab-btn" onclick="switchTab('adv', this)">2. Prefix Sharing &amp; CPU Swap</button>
+    <button class="tab-btn" onclick="switchTab('gpu', this)">3. Real GPU LLM (Qwen3-8B)</button>
+  </div>
+
+  <!-- TAB 1: LIVE SIMULATOR -->
+  <div id="tab-sim" class="panel active">
+    <div class="card">
+      <div class="controls">
+        <div>
+          <label>Workload Scenario</label>
+          <select id="scenario" onchange="applyScenario()">
+            <option value="10">Small (10 requests)</option>
+            <option value="50" selected>Medium (50 requests)</option>
+            <option value="200">Heavy (200 requests)</option>
+          </select>
+        </div>
+        <div>
+          <label>Memory Capacity (tokens)</label>
+          <select id="capacity">
+            <option value="1024">1024 tokens</option>
+            <option value="2048" selected>2048 tokens</option>
+            <option value="4096">4096 tokens</option>
+          </select>
+        </div>
+        <div>
+          <label>Paged Block Size (B)</label>
+          <select id="blockSize">
+            <option value="1">1 token / block</option>
+            <option value="4" selected>4 tokens / block</option>
+            <option value="16">16 tokens / block</option>
+            <option value="64">64 tokens / block</option>
+            <option value="256">256 tokens / block</option>
+          </select>
+        </div>
+        <div>
+          <label>Random Seed</label>
+          <input id="seed" type="number" value="42" />
+        </div>
+        <div>
+          <button class="btn btn-primary" style="width:100%" onclick="loadSim()">Run / Reload Simulation</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="card playback">
+      <button id="playBtn" class="btn btn-green" onclick="togglePlay()">&#9654; Play Live</button>
+      <button class="btn" onclick="stepBy(-1)">&larr; Step</button>
+      <button class="btn" onclick="stepBy(1)">Step &rarr;</button>
+      <button class="btn" onclick="resetSim()">Reset</button>
+      <label style="margin:0 4px 0 8px">Speed:</label>
+      <select id="speed" style="width:auto">
+        <option value="220">1x (Slow)</option>
+        <option value="70" selected>3x (Normal)</option>
+        <option value="20">10x (Fast)</option>
+      </select>
+      <input id="stepSlider" type="range" min="0" max="100" value="0" oninput="jumpStep(this.value)" />
+      <span id="stepBadge" class="step-pill">Step 0 / 0</span>
+    </div>
+
+    <div class="grid-2">
+      <!-- Traditional -->
+      <div class="card">
+        <h3 style="margin:0 0 4px">Traditional Contiguous Allocator</h3>
+        <div style="font-size:0.8rem;color:var(--muted)">Reserves prompt + worst-case max_out in one continuous chunk.</div>
+        <div class="kpi-row">
+          <div class="kpi"><div class="k-lbl">Util %</div><div id="tUtil" class="k-val">0%</div></div>
+          <div class="kpi"><div class="k-lbl">Wasted Slots</div><div id="tWaste" class="k-val">0</div></div>
+          <div class="kpi"><div class="k-lbl">Ext Frag %</div><div id="tExt" class="k-val">0%</div></div>
+          <div class="kpi"><div class="k-lbl">Running / Queue</div><div id="tRun" class="k-val">0 / 0</div></div>
+        </div>
+        <div class="legend">
+          <span><span class="swatch" style="background:var(--free)"></span>Free</span>
+          <span><span class="swatch" style="background:var(--waste)"></span>Reserved but Unused (Wasted)</span>
+          <span><span class="swatch" style="background:#2563eb"></span>Active Tokens (Color = Req ID)</span>
+        </div>
+        <canvas id="tradCanvas" class="mem-canvas"></canvas>
+        <div id="tradBanner" class="status-banner status-ok">Ready</div>
+      </div>
+
+      <!-- Paged -->
+      <div class="card">
+        <h3 style="margin:0 0 4px">Paged KV Allocator (Our Method)</h3>
+        <div style="font-size:0.8rem;color:var(--muted)">Allocates fixed-size blocks on demand; scattered blocks mapped via page tables.</div>
+        <div class="kpi-row">
+          <div class="kpi"><div class="k-lbl">Util %</div><div id="pUtil" class="k-val" style="color:var(--accent)">0%</div></div>
+          <div class="kpi"><div class="k-lbl">Wasted Slots</div><div id="pWaste" class="k-val">0</div></div>
+          <div class="kpi"><div class="k-lbl">Ext Frag %</div><div id="pExt" class="k-val" style="color:var(--accent)">0.0%</div></div>
+          <div class="kpi"><div class="k-lbl">Running / Queue</div><div id="pRun" class="k-val">0 / 0</div></div>
+        </div>
+        <div class="legend">
+          <span><span class="swatch" style="background:var(--free)"></span>Free Block</span>
+          <span><span class="swatch" style="background:var(--waste)"></span>Tail Block Spare</span>
+          <span><span class="swatch" style="background:#0e9f6e"></span>Active Request Blocks</span>
+        </div>
+        <canvas id="pagedCanvas" class="mem-canvas"></canvas>
+        <div id="pagedBanner" class="status-banner status-ok">Ready</div>
+      </div>
+    </div>
+
+    <div class="grid-2">
+      <div class="card">
+        <h4 style="margin:0 0 8px">Live Utilisation % Over Time</h4>
+        <canvas id="chartCanvas" class="chart-canvas"></canvas>
+      </div>
+      <div class="card">
+        <h4 style="margin:0 0 8px">Live Page Tables &amp; Step Events (Paged Allocator)</h4>
+        <div id="pageTablesBox" class="table-box" style="margin-bottom:10px"></div>
+        <div id="eventLog" class="log-box"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- TAB 2: ADVANCED FEATURES -->
+  <div id="tab-adv" class="panel">
+    <div class="card">
+      <div class="controls" style="grid-template-columns: 1fr 1fr auto">
+        <div>
+          <label>Shared System Prompt Length (tokens)</label>
+          <select id="prefixLen">
+            <option value="16">16 tokens</option>
+            <option value="32" selected>32 tokens</option>
+            <option value="64">64 tokens</option>
+          </select>
+        </div>
+        <div style="font-size:0.84rem;color:var(--muted)">
+          Compares baseline Paged (Restart on preemption) against <b>CPU RAM Swap</b> and <b>Copy-on-Write Prefix Sharing</b> on the current workload.
+        </div>
+        <button class="btn btn-primary" onclick="loadSim()">Update Comparison</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3 style="margin:0 0 12px">Preemption &amp; Prefix Sharing Comparison</h3>
+      <table class="data-tbl">
+        <thead>
+          <tr>
+            <th>Variant</th>
+            <th>Total Steps</th>
+            <th>Avg Wait (steps)</th>
+            <th>Peak Running</th>
+            <th>Utilisation %</th>
+            <th>Recomputed Tokens Wasted</th>
+            <th>CPU Swap Ops</th>
+            <th>Prefix Blocks Reused</th>
+          </tr>
+        </thead>
+        <tbody id="advTableBody"></tbody>
+      </table>
+    </div>
+
+    <div class="grid-2">
+      <div class="card">
+        <h4 style="margin:0 0 6px">How Copy-on-Write Prefix Sharing Works</h4>
+        <p style="font-size:0.86rem;color:var(--muted);margin:0">
+          Multiple requests sharing a system prompt map to the <b>same physical blocks</b> (<code>ref_count &gt; 1</code>) instead of duplicating memory. When forked sequences diverge on a partially filled tail block, <code>SharedPagedAllocator</code> allocates a private copy only for that modified block—preserving full-block sharing and cutting waiting time by up to 4&times;.
+        </p>
+      </div>
+      <div class="card">
+        <h4 style="margin:0 0 6px">How CPU Swap Preemption Works</h4>
+        <p style="font-size:0.86rem;color:var(--muted);margin:0">
+          When GPU memory fills up, baseline paging drops the victim request and restarts it from 0 generated tokens (wasting compute). With <code>simulate_with_swap(..., mode="swap")</code>, the victim's progress is parked in simulated CPU RAM and resumed cleanly once GPU blocks free up—reducing wasted recomputed tokens to <b>0</b>.
+        </p>
+      </div>
+    </div>
+  </div>
+
+  <!-- TAB 3: GPU LLM -->
+  <div id="tab-gpu" class="panel">
+    <div class="card" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px">
+      <div>
+        <h3 style="margin:0 0 4px">Real GPU Verification: Qwen/Qwen3-8B (Grouped-Query Attention)</h3>
+        <div id="gpuSubtitle" style="font-size:0.85rem;color:var(--muted)">Loading hardware status...</div>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button id="runGpuBtn" class="btn btn-primary" onclick="runGpuDemo('benchmark')">Show Verified RTX 4500 Ada Run</button>
+        <button id="runLiveGpuBtn" class="btn btn-green" style="display:none" onclick="runGpuDemo('live_gpu')">Run Live on Local CUDA GPU</button>
+      </div>
+    </div>
+
+    <div class="kpi-row">
+      <div class="kpi"><div class="k-lbl">Traditional Reservation</div><div id="gTrad" class="k-val">154.69 MB</div></div>
+      <div class="kpi"><div class="k-lbl">Paged Allocated</div><div id="gPaged" class="k-val" style="color:var(--accent)">27.00 MB</div></div>
+      <div class="kpi"><div class="k-lbl">KV Memory Saved</div><div id="gSaved" class="k-val" style="color:var(--primary)">82.5%</div></div>
+      <div class="kpi"><div class="k-lbl">Token-for-Token Match</div><div id="gMatch" class="k-val" style="color:var(--accent)">100% Exact</div></div>
+    </div>
+
+    <div class="card">
+      <h4 style="margin:0 0 10px">Interleaved Physical GPU Blocks Across 3 Concurrent Requests (block_size = 8)</h4>
+      <div id="gpuRequestsBox"></div>
+    </div>
+
+    <div class="card" id="gpuRawCard" style="display:none">
+      <h4 style="margin:0 0 8px">Live Execution Log</h4>
+      <pre id="gpuRawLog" class="log-box" style="height:220px;margin:0;white-space:pre-wrap"></pre>
+    </div>
+  </div>
+</div>
+
+<script>
+const PALETTE = [
+  "#2563eb","#059669","#d97706","#dc2626","#7c3aed",
+  "#0891b2","#db2777","#65a30d","#ea580c","#4f46e5",
+  "#0d9488","#b45309","#be123c","#1d4ed8","#15803d"
+];
+let simData = null;
+let curStep = 0;
+let timer = null;
+
+function switchTab(name, btn) {
+  document.querySelectorAll(".panel").forEach(p => p.classList.remove("active"));
+  document.querySelectorAll(".tab-btn").forEach(b => b.classList.remove("active"));
+  document.getElementById("tab-" + name).classList.add("active");
+  btn.classList.add("active");
+}
+
+function applyScenario() { loadSim(); }
+
+async function loadEnv() {
+  const res = await fetch("/api/env");
+  const env = await res.json();
+  const badge = document.getElementById("envBadge");
+  badge.textContent = env.cuda
+    ? `CUDA Active: ${env.gpu_name}`
+    : `Replica Mode (Laptop CPU) · Python ${env.python}`;
+  document.getElementById("gpuSubtitle").textContent = env.cuda
+    ? `Connected to ${env.gpu_name} — ready for live Qwen/Qwen3-8B execution`
+    : `Running on ${env.gpu_name} — displaying verified RTX 4500 Ada Qwen/Qwen3-8B metrics`;
+  if (env.cuda && env.has_transformers) {
+    document.getElementById("runLiveGpuBtn").style.display = "inline-block";
+  }
+}
+
+async function loadSim() {
+  stopPlay();
+  const n = document.getElementById("scenario").value;
+  const cap = document.getElementById("capacity").value;
+  const bs = document.getElementById("blockSize").value;
+  const seed = document.getElementById("seed").value;
+  const prefix = document.getElementById("prefixLen").value;
+
+  const res = await fetch(`/api/simulate?n=${n}&capacity=${cap}&block=${bs}&seed=${seed}&prefix_len=${prefix}`);
+  simData = await res.json();
+
+  const maxStep = Math.max(simData.traditional.steps, simData.paged.steps) - 1;
+  const slider = document.getElementById("stepSlider");
+  slider.max = maxStep;
+  curStep = 0;
+  slider.value = 0;
+  renderAdvTable();
+  renderStep();
+}
+
+function drawMemoryGrid(canvas, rle, capacity, blockSize, isPaged) {
+  const dpr = window.devicePixelRatio || 1;
+  const w = canvas.clientWidth;
+  const h = canvas.clientHeight;
+  canvas.width = w * dpr;
+  canvas.height = h * dpr;
+  const ctx = canvas.getContext("2d");
+  ctx.scale(dpr, dpr);
+
+  const cols = capacity <= 1024 ? 64 : (capacity <= 2048 ? 64 : 128);
+  const rows = Math.ceil(capacity / cols);
+  const cw = w / cols;
+  const ch = h / rows;
+
+  ctx.fillStyle = "#1e293b";
+  ctx.fillRect(0, 0, w, h);
+
+  let pos = 0;
+  for (let k = 0; k < rle.length; k += 2) {
+    const val = rle[k];
+    let rem = rle[k + 1];
+    if (val === 0) {
+      pos += rem;
+      continue;
+    }
+    ctx.fillStyle = val === 1 ? "#cbd5e1" : PALETTE[(val - 2) % PALETTE.length];
+    while (rem > 0) {
+      const r = Math.floor(pos / cols);
+      const c = pos % cols;
+      const take = Math.min(rem, cols - c);
+      ctx.fillRect(c * cw, r * ch, take * cw, Math.max(1, ch - 0.4));
+      pos += take;
+      rem -= take;
+    }
+  }
+
+  if (isPaged && blockSize >= 4 && blockSize <= 64) {
+    ctx.strokeStyle = "rgba(15,23,42,0.28)";
+    ctx.lineWidth = 0.6;
+    for (let i = 0; i < capacity; i += blockSize) {
+      const r = Math.floor(i / cols);
+      const c = i % cols;
+      ctx.strokeRect(c * cw, r * ch, cw * Math.min(blockSize, cols - c), ch);
+    }
+  }
+}
+
+function drawUtilChart() {
+  const canvas = document.getElementById("chartCanvas");
+  const dpr = window.devicePixelRatio || 1;
+  const w = canvas.clientWidth;
+  const h = canvas.clientHeight;
+  canvas.width = w * dpr;
+  canvas.height = h * dpr;
+  const ctx = canvas.getContext("2d");
+  ctx.scale(dpr, dpr);
+
+  ctx.clearRect(0, 0, w, h);
+  const pad = { l: 38, r: 14, t: 14, b: 24 };
+  const pw = w - pad.l - pad.r;
+  const ph = h - pad.t - pad.b;
+
+  ctx.strokeStyle = "#e2e8f0";
+  ctx.fillStyle = "#64748b";
+  ctx.font = "11px sans-serif";
+  for (const pct of [0, 25, 50, 75, 100]) {
+    const y = pad.t + ph * (1 - pct / 100);
+    ctx.beginPath(); ctx.moveTo(pad.l, y); ctx.lineTo(w - pad.r, y); ctx.stroke();
+    ctx.fillText(pct + "%", 4, y + 3);
+  }
+
+  const cap = simData.params.capacity;
+  const maxStep = Math.max(simData.traditional.steps, simData.paged.steps) - 1;
+  const drawSeries = (frames, color) => {
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    const limit = Math.min(curStep, frames.length - 1);
+    for (let i = 0; i <= limit; i++) {
+      const x = pad.l + (i / Math.max(1, maxStep)) * pw;
+      const y = pad.t + ph * (1 - (frames[i].used / cap));
+      if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+  };
+  drawSeries(simData.traditional.frames, "#dc2626");
+  drawSeries(simData.paged.frames, "#0e9f6e");
+
+  ctx.fillStyle = "#dc2626"; ctx.fillRect(pad.l + 8, 6, 12, 4);
+  ctx.fillStyle = "#334155"; ctx.fillText("Traditional", pad.l + 24, 11);
+  ctx.fillStyle = "#0e9f6e"; ctx.fillRect(pad.l + 100, 6, 12, 4);
+  ctx.fillStyle = "#334155"; ctx.fillText("Paged (Ours)", pad.l + 116, 11);
+}
+
+function renderStep() {
+  if (!simData) return;
+  const cap = simData.params.capacity;
+  const bs = simData.params.block;
+  const maxStep = Math.max(simData.traditional.steps, simData.paged.steps) - 1;
+
+  document.getElementById("stepBadge").textContent = `Step ${curStep} / ${maxStep}`;
+  document.getElementById("stepSlider").value = curStep;
+
+  const tDone = curStep >= simData.traditional.steps;
+  const tF = tDone ? null : simData.traditional.frames[curStep];
+  const tCells = tDone ? [0, cap] : simData.traditional.maps[curStep];
+
+  document.getElementById("tUtil").textContent = tF ? ((100 * tF.used / cap).toFixed(1) + "%") : "Done!";
+  document.getElementById("tWaste").textContent = tF ? (tF.allocated - tF.used) : "0";
+  document.getElementById("tExt").textContent = tF ? ((100 * tF.external).toFixed(1) + "%") : "0%";
+  document.getElementById("tRun").textContent = tF ? `${tF.running} / ${tF.queue}` : "0 / 0";
+  drawMemoryGrid(document.getElementById("tradCanvas"), tCells, cap, bs, false);
+
+  const tBan = document.getElementById("tradBanner");
+  if (tDone) {
+    tBan.className = "status-banner status-ok";
+    tBan.textContent = `Completed all requests in ${simData.traditional.steps} steps (avg util ${simData.traditional.summary["Utilisation %"]}%)`;
+  } else if (tF.blocked) {
+    tBan.className = "status-banner status-warn";
+    tBan.textContent = "BLOCKED BY EXTERNAL FRAGMENTATION: Enough total free memory exists, but no single contiguous gap fits!";
+  } else {
+    tBan.className = "status-banner status-ok";
+    tBan.textContent = `Active: ${tF.running} requests · Waiting in queue: ${tF.queue}`;
+  }
+
+  const pDone = curStep >= simData.paged.steps;
+  const pF = pDone ? null : simData.paged.frames[curStep];
+  const pCells = pDone ? [0, cap] : simData.paged.maps[curStep];
+
+  document.getElementById("pUtil").textContent = pF ? ((100 * pF.used / cap).toFixed(1) + "%") : "Done!";
+  document.getElementById("pWaste").textContent = pF ? (pF.allocated - pF.used) : "0";
+  document.getElementById("pExt").textContent = "0.0%";
+  document.getElementById("pRun").textContent = pF ? `${pF.running} / ${pF.queue}` : "0 / 0";
+  drawMemoryGrid(document.getElementById("pagedCanvas"), pCells, cap, bs, true);
+
+  const pBan = document.getElementById("pagedBanner");
+  if (pDone) {
+    pBan.className = "status-banner status-ok";
+    pBan.textContent = `Completed in ${simData.paged.steps} steps (${(simData.traditional.steps / simData.paged.steps).toFixed(2)}x faster than Traditional, avg util ${simData.paged.summary["Utilisation %"]}%)`;
+  } else {
+    pBan.className = "status-banner status-ok";
+    pBan.textContent = `Active: ${pF.running} requests · Page table entries: ${pF.table_entries} · Waiting: ${pF.queue}`;
+  }
+
+  const ptBox = document.getElementById("pageTablesBox");
+  if (pF && Object.keys(pF.tables).length) {
+    ptBox.innerHTML = Object.entries(pF.tables)
+      .map(([rid, blks]) => `<div><b style="color:${PALETTE[Number(rid) % PALETTE.length]}">Req #${rid}</b> &rarr; blocks [${blks.join(", ")}]</div>`)
+      .join("");
+  } else {
+    ptBox.innerHTML = `<span style="color:var(--muted)">${pDone ? "All blocks freed cleanly." : "No active requests at this step."}</span>`;
+  }
+
+  const logBox = document.getElementById("eventLog");
+  const evs = [];
+  for (let s = Math.max(0, curStep - 6); s <= Math.min(curStep, simData.paged.steps - 1); s++) {
+    for (const e of simData.paged.frames[s].events) evs.push(`[Step ${s}] ${e}`);
+  }
+  logBox.textContent = evs.length ? evs.join("\n") : "Step through or click Play to watch block allocations live.";
+  logBox.scrollTop = logBox.scrollHeight;
+
+  drawUtilChart();
+}
+
+function togglePlay() {
+  if (timer) { stopPlay(); return; }
+  const maxStep = Math.max(simData.traditional.steps, simData.paged.steps) - 1;
+  if (curStep >= maxStep) curStep = 0;
+  document.getElementById("playBtn").innerHTML = "&#10074;&#10074; Pause";
+  const delay = Number(document.getElementById("speed").value);
+  timer = setInterval(() => {
+    if (curStep >= maxStep) { stopPlay(); return; }
+    curStep += 1;
+    renderStep();
+  }, delay);
+}
+
+function stopPlay() {
+  if (timer) { clearInterval(timer); timer = null; }
+  document.getElementById("playBtn").innerHTML = "&#9654; Play Live";
+}
+
+function stepBy(delta) {
+  stopPlay();
+  const maxStep = Math.max(simData.traditional.steps, simData.paged.steps) - 1;
+  curStep = Math.max(0, Math.min(maxStep, curStep + delta));
+  renderStep();
+}
+
+function resetSim() {
+  stopPlay();
+  curStep = 0;
+  renderStep();
+}
+
+function jumpStep(v) {
+  stopPlay();
+  curStep = Number(v);
+  renderStep();
+}
+
+function renderAdvTable() {
+  const a = simData.advanced;
+  const rows = [
+    ["Paged (Recompute on preemption)", a.recompute],
+    ["Paged + CPU Swap Preemption", a.swap],
+    [`Paged + CPU Swap + Prefix Sharing (${simData.params.prefix_len})`, a.swap_prefix],
+  ];
+  document.getElementById("advTableBody").innerHTML = rows.map(([name, r]) => `
+    <tr>
+      <td><b>${name}</b></td>
+      <td>${r.steps}</td>
+      <td>${r.avg_wait}</td>
+      <td>${r.peak_running}</td>
+      <td>${r.avg_util}%</td>
+      <td>${r.recomputed_tokens}</td>
+      <td>${r.swap_outs}</td>
+      <td>${r.prefix_block_hits}</td>
+    </tr>
+  `).join("");
+}
+
+async function runGpuDemo(mode) {
+  const rawCard = document.getElementById("gpuRawCard");
+  const rawLog = document.getElementById("gpuRawLog");
+  if (mode === "live_gpu") {
+    rawCard.style.display = "block";
+    rawLog.textContent = "Loading Qwen/Qwen3-8B onto RTX 4500 Ada GPU and running 3 concurrent requests...";
+  }
+  const res = await fetch(`/api/gpu_demo?mode=${mode}`);
+  const payload = await res.json();
+  if (payload.raw_output) {
+    rawCard.style.display = "block";
+    rawLog.textContent = payload.raw_output;
+  }
+  const d = payload.data;
+  if (!d) return;
+  document.getElementById("gTrad").textContent = `${d.trad_mb.toFixed(2)} MB (${d.trad_tokens} tok)`;
+  document.getElementById("gPaged").textContent = `${d.paged_mb.toFixed(2)} MB (${d.paged_tokens} tok)`;
+  document.getElementById("gSaved").textContent = `${d.saved_pct}%`;
+  document.getElementById("gMatch").textContent = d.all_match ? "100% Exact Match" : "Mismatch";
+
+  document.getElementById("gpuRequestsBox").innerHTML = d.requests.map((r, idx) => {
+    const color = PALETTE[idx];
+    const chips = r.blocks.map(b => `<span class="block-chip" style="background:${color}">Block ${b}</span>`).join("");
+    return `<div style="margin-bottom:12px">
+      <div style="font-size:0.86rem;margin-bottom:4px">
+        <b>Request ${r.rid}</b> (prompt=${r.prompt} tok, generated=${r.gen} tok, max_out=${r.max_out}) &mdash;
+        <span style="color:var(--accent);font-weight:700">Exact Match: ${r.match}</span>
+      </div>
+      <div>${chips}</div>
+    </div>`;
+  }).join("");
+}
+
+loadEnv();
+loadSim();
+runGpuDemo("benchmark");
+</script>
+</body>
+</html>
