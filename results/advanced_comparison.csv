@@ -1,0 +1,4 @@
+Variant,Total steps,Avg wait (steps),Peak running,Utilisation %,Preemptions,Recomputed tokens,Swap ops,Prefix blocks reused
+Paged (Recompute),4072,1549.5,19,93.7,507,5515,0,0
+Paged + CPU Swap,3816,1248.1,18,91.6,386,0,386,0
+Swap + Prefix(64),3655,363.3,23,95.6,399,0,399,2112
