@@ -1,0 +1,95 @@
+"""Tests for SharedPagedAllocator (Prefix Sharing + CoW), CPU Swap, Dashboard, and GQA shapes."""
+import pytest
+from advanced_cache import SharedPagedAllocator, simulate_with_swap
+from dashboard_server import rle_encode, run_trace
+from paged_cache import PagedAllocator
+from workload import Request, generate
+
+
+def req(rid, prompt, max_out=32, out=16):
+    return Request(rid, 0, prompt, max_out, out)
+
+
+def test_prefix_sharing_reuses_physical_blocks():
+    a = SharedPagedAllocator(64, block_size=4)
+    assert a.admit(req(0, 10), prefix_key="sys", prefix_len=8)
+    assert a.admit(req(1, 10), prefix_key="sys", prefix_len=8)
+    # First 2 blocks (8 tokens) are shared; each request gets 1 private tail block
+    assert a.tables[0][:2] == a.tables[1][:2]
+    assert a.tables[0][2] != a.tables[1][2]
+    assert a.logical_blocks_used() == 6
+    assert a.physical_blocks_used() == 4
+    assert a.prefix_hits == 2
+
+    a.free(0)
+    # Shared prefix blocks remain alive for request 1
+    assert all(a.ref_count[b] >= 1 for b in a.tables[1])
+    a.free(1)
+    a.release_prefix_cache()
+    assert sorted(a.free_blocks) == list(range(a.n_blocks))
+
+
+def test_copy_on_write_fork_isolates_writes():
+    a = SharedPagedAllocator(64, block_size=4)
+    assert a.admit(req(0, 6))  # 2 blocks, last block has 2/4 used
+    a.fork(0, 1)
+    assert a.tables[0] == a.tables[1]
+    shared_tail = a.tables[0][-1]
+    assert a.ref_count[shared_tail] == 2
+
+    assert a.grow(1)  # Triggers CoW on partial shared tail block
+    assert a.cow_copies == 1
+    assert a.tables[1][-1] != shared_tail
+    assert a.ref_count[shared_tail] == 1
+    assert a.ref_count[a.tables[1][-1]] == 1
+
+    a.free(0); a.free(1)
+    assert sorted(a.free_blocks) == list(range(a.n_blocks))
+
+
+def test_swap_preemption_avoids_recomputation_and_leaks():
+    reqs = generate(200, seed=42)
+    recompute = simulate_with_swap(reqs, capacity=2048, block_size=4, mode="recompute")
+    swap = simulate_with_swap(reqs, capacity=2048, block_size=4, mode="swap")
+
+    assert recompute["completed"] == 200
+    assert swap["completed"] == 200
+    assert recompute["free_blocks_end"] == recompute["n_blocks"]
+    assert swap["free_blocks_end"] == swap["n_blocks"]
+    assert recompute["recomputed_tokens"] > 0
+    assert swap["recomputed_tokens"] == 0
+    assert swap["swap_outs"] == swap["swap_ins"] > 0
+    assert swap["steps"] < recompute["steps"]
+
+
+def test_prefix_sharing_improves_throughput_and_wait():
+    reqs = generate(200, seed=42)
+    no_prefix = simulate_with_swap(reqs, capacity=1024, block_size=8, mode="swap", prefix_len=0)
+    with_prefix = simulate_with_swap(reqs, capacity=1024, block_size=8, mode="swap", prefix_len=32)
+
+    assert with_prefix["completed"] == 200
+    assert with_prefix["free_blocks_end"] == with_prefix["n_blocks"]
+    assert with_prefix["prefix_block_hits"] > 0
+    assert with_prefix["steps"] < no_prefix["steps"]
+    assert with_prefix["avg_wait"] < no_prefix["avg_wait"]
+    assert with_prefix["peak_running"] >= no_prefix["peak_running"]
+
+
+def test_kv_shape_from_config_handles_gpt2_and_gqa():
+    pytest.importorskip("transformers")
+    from gpu_llm_demo import kv_shape_from_config
+    from transformers import GPT2Config, Qwen3Config
+    g = GPT2Config(n_layer=2, n_head=4, n_embd=64)
+    assert kv_shape_from_config(g) == (2, 4, 16)
+    q = Qwen3Config(num_hidden_layers=36, num_attention_heads=32, num_key_value_heads=8, head_dim=128)
+    assert kv_shape_from_config(q) == (36, 8, 128)
+
+
+def test_dashboard_rle_roundtrip_and_trace():
+    reqs = generate(10, seed=42)
+    trace = run_trace(reqs, PagedAllocator(2048, 4))
+    assert trace["summary"]["Completed"] == 10
+    assert len(trace["maps"]) == trace["steps"]
+    for step_rle in trace["maps"]:
+        decoded_len = sum(step_rle[1::2])
+        assert decoded_len == 2048
