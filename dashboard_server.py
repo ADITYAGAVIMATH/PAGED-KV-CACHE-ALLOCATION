@@ -429,6 +429,9 @@ def run_prompt_compare(prompt, max_out=256, block_size=8, max_new=64, allow_cuda
                         break
                     paged_ids.append(tid)
                     inp = nxt
+            while pool.alloc.length[0] < prompt_len + len(paged_ids):
+                if not pool.alloc.grow(0):
+                    break
             torch.cuda.synchronize()
             paged_ms = (time.perf_counter() - t1) * 1000.0
 
@@ -456,6 +459,8 @@ def run_prompt_compare(prompt, max_out=256, block_size=8, max_new=64, allow_cuda
                 paged_ms=paged_ms,
             )
         except Exception as exc:
+            import traceback
+            traceback.print_exc()
             fallback_note = f" (CUDA error: {exc})"
     else:
         fallback_note = ""
