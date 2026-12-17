@@ -17,15 +17,16 @@ An OS-inspired **Paged KV-Cache** simulator and GPU proof-of-concept comparing t
 | `performance.py` | Computes utilisation, internal/external fragmentation, wait times, and wasted MB. |
 | `advanced_cache.py` | `SharedPagedAllocator` (prefix sharing + Copy-on-Write) and `simulate_with_swap` (CPU RAM swap preemption). |
 | `experiments.py` | Generates CSV tables and PNG charts in `results/`. |
-| `dashboard_server.py` + `live_dashboard.html` | **Zero-dependency editorial live visualizer** (`http://127.0.0.1:8502`) with Simple Story View (Notebooks vs. Sticky Pads), Technical GPU Grid, and Token Address Spotlight. |
+| `dashboard_server.py` + `live_dashboard.html` | **Zero-dependency interactive live visualizer** (`http://127.0.0.1:8502`) with Allocation Simulator (Linear Rulers, 2D Matrices, Page Tables & Address Translator), Prefix Sharing & CPU Swap comparison, and Qwen3-8B GPU Validation. |
+| `DEMO_GUIDE.md` / `DEMO_WALKTHROUGH_AND_GUIDE.docx` (`.pdf`) | Complete project overview, 6-minute presentation script, 4 annotated UI screenshots (`results/demo_screenshots/`), and parameter-sensitivity manual. |
 | `app.py` | 3-tab Streamlit dashboard (Simulator, Prefix Sharing & CPU Swap, GPU LLM Status). |
-| `Paged_KV_Cache_Report.docx` / `.pdf` | 9-page standard academic report covering Review 1 & Review 2 deliverables. |
-| `Paged_KV_Cache_Presentation.pptx` | 10-slide pictorial presentation deck for project review. |
+| `Paged_KV_Cache_Report.docx` / `.pdf` | Standard academic report covering Review 1 & Review 2 deliverables. |
+| `Paged_KV_Cache_Presentation.pptx` | Presentation deck for project review. |
 | `gpt2_demo.py` | Baseline GPT-2 paged KV-cache correctness check. |
 | `gpu_llm_demo.py` | CUDA + GQA multi-request concurrent `Qwen/Qwen3-8B` demo comparing paged vs. contiguous VRAM. |
 | `chat_paged.py` | Interactive terminal Q&A powered by `Qwen/Qwen3-8B` and `GPUPagedKVPool`. |
 | `test_cache.py` | 10 baseline unit tests for traditional & paged allocators. |
-| `test_advanced.py` | 5 unit tests for prefix sharing, Copy-on-Write, CPU swap, and GQA shapes. |
+| `test_advanced.py` | 6 unit tests for prefix sharing, Copy-on-Write, CPU swap, GQA shapes, and dashboard payloads. |
 | `REPORT_AND_VIVA_GUIDE.md` | Complete project report outline, verified results, and viva Q&A notes. |
 
 ---
