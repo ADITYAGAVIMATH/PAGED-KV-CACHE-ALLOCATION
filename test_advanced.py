@@ -113,3 +113,27 @@ def test_prompt_compare_metrics_and_blocks():
     assert res["paged_wasted_tokens"] < 8
     assert res["saved_pct"] > 50.0
     assert len(res["tokens"]) == res["used_tokens"]
+
+
+def test_batch_compare_custom_and_auto_workload():
+    from dashboard_server import run_batch_compare
+    five = run_batch_compare(
+        prompts=["Q0 paging?", "Q1 KV cache?", "Q2 GQA?", "Q3 CoW?", "Q4 swap?"],
+        num_requests=5,
+        max_outs=[256, 512, 256, 512, 256],
+        capacity=1024,
+        block_size=8,
+        allow_cuda=False,
+    )
+    assert five["ok"] is True
+    assert five["auto_mode"] is False
+    assert len(five["requests"]) == 5
+    assert five["paged"]["summary"]["Completed"] == 5
+    assert five["saved_pct"] > 50.0
+
+    auto25 = run_batch_compare(num_requests=25, capacity=1024, block_size=8, allow_cuda=False)
+    assert auto25["ok"] is True
+    assert auto25["auto_mode"] is True
+    assert len(auto25["requests"]) == 25
+    assert auto25["paged"]["summary"]["Completed"] == 25
+    assert auto25["paged"]["steps"] <= auto25["traditional"]["steps"]

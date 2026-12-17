@@ -587,6 +587,69 @@
       color: var(--muted);
       font-family: var(--mono);
     }
+    .batch-rows {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      margin-bottom: 14px;
+    }
+    .batch-row {
+      display: flex;
+      gap: 10px;
+      align-items: center;
+      flex-wrap: wrap;
+      background: var(--subtle);
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      padding: 8px 12px;
+    }
+    .batch-uid {
+      font-family: var(--mono);
+      font-size: 0.78rem;
+      font-weight: 600;
+      min-width: 62px;
+      color: var(--ink);
+    }
+    .batch-row input[type="text"] {
+      flex: 1;
+      min-width: 240px;
+      font-family: var(--sans);
+      font-size: 0.85rem;
+      color: var(--ink);
+      background: var(--bg);
+      border: 1px solid var(--border-strong);
+      border-radius: 4px;
+      padding: 6px 9px;
+    }
+    .batch-auto-banner {
+      background: #eff6ff;
+      border: 1px solid #bfdbfe;
+      border-radius: 6px;
+      padding: 12px 14px;
+      margin-bottom: 14px;
+      font-size: 0.86rem;
+      color: #1e3a8a;
+    }
+    .user-res-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 12px;
+      margin-top: 10px;
+    }
+    @media (max-width: 900px) { .user-res-grid { grid-template-columns: 1fr; } }
+    .user-res-card {
+      background: var(--subtle);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 11px 13px;
+    }
+    .tbl-scroll {
+      max-height: 310px;
+      overflow-y: auto;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      margin-top: 10px;
+    }
   </style>
 </head>
 <body>
@@ -832,88 +895,172 @@
         <pre id="gpuRawLog" class="log-stream" style="height:220px;margin:0;white-space:pre-wrap"></pre>
       </div>
 
-      <!-- INTERACTIVE LIVE PROMPT COMPARATOR -->
+      <!-- INTERACTIVE MULTI-USER PROMPT & WORKLOAD LAB -->
       <section class="prompt-lab">
         <div class="sec-head">
-          <h2>Interactive Prompt KV-Cache Comparator (Enter Any Prompt)</h2>
-          <span class="hint">See Traditional contiguous reservation vs. Paged KV blocks for your exact prompt &amp; reply</span>
+          <h2>Multi-User Prompt &amp; Resource Allocation Lab</h2>
+          <span class="hint">Enter N=1..10 for individual custom user prompts · N &gt; 10 automatically generates prompts &amp; workload</span>
         </div>
 
-        <div class="preset-pills">
+        <div class="toolbar">
+          <div class="tool-group">
+            <span class="tool-label">Requests (Users)</span>
+            <input id="batchCount" type="number" min="1" max="200" value="5" style="width:68px" onchange="rebuildBatchInputs()" oninput="rebuildBatchInputs()" />
+            <div class="preset-pills" style="margin:0">
+              <button class="pill-btn" onclick="setBatchPreset(1)">1</button>
+              <button class="pill-btn" onclick="setBatchPreset(3)">3</button>
+              <button class="pill-btn" onclick="setBatchPreset(5)">5</button>
+              <button class="pill-btn" onclick="setBatchPreset(10)">10</button>
+              <button class="pill-btn" onclick="setBatchPreset(25)">25 (Auto)</button>
+              <button class="pill-btn" onclick="setBatchPreset(50)">50 (Auto)</button>
+            </div>
+          </div>
+
+          <div class="tool-group">
+            <span class="tool-label">KV Capacity</span>
+            <select id="batchCap">
+              <option value="1024" selected>1024 tok (144 MB)</option>
+              <option value="2048">2048 tok (288 MB)</option>
+              <option value="4096">4096 tok (576 MB)</option>
+            </select>
+            <span class="tool-label">Block</span>
+            <select id="batchBlock">
+              <option value="4">4</option>
+              <option value="8" selected>8</option>
+              <option value="16">16</option>
+            </select>
+            <button id="batchRunBtn" class="btn btn-primary" onclick="runBatchOrSingle()">Run Concurrent Batch</button>
+          </div>
+        </div>
+
+        <!-- N == 1 single prompt presets -->
+        <div id="singlePresetPills" class="preset-pills" style="display:none">
           <button class="pill-btn" onclick="setPromptPreset('Explain in 2 sentences why operating systems use memory paging.')">OS Memory Paging</button>
           <button class="pill-btn" onclick="setPromptPreset('What is a KV cache in large language models? Answer concisely.')">KV Cache Role</button>
           <button class="pill-btn" onclick="setPromptPreset('Explain how internal and external fragmentation slow down GPU serving.')">Fragmentation Cost</button>
           <button class="pill-btn" onclick="setPromptPreset('Write a short 3-line haiku about GPU memory pages.')">GPU Haiku</button>
         </div>
 
-        <div class="prompt-input-row">
-          <textarea id="promptInput" rows="2" placeholder="Type any prompt for Qwen/Qwen3-8B (e.g., Explain why paged KV-cache saves VRAM)...">Explain in 2 sentences why operating systems use memory paging.</textarea>
-          <div style="display:flex;flex-direction:column;gap:8px;min-width:210px">
-            <div class="tool-group">
-              <span class="tool-label">Max Out</span>
-              <select id="promptMaxOut">
-                <option value="128">128 tok</option>
-                <option value="256" selected>256 tok</option>
-                <option value="512">512 tok</option>
-              </select>
-              <span class="tool-label">Block</span>
-              <select id="promptBlock">
-                <option value="4">4</option>
-                <option value="8" selected>8</option>
-                <option value="16">16</option>
-              </select>
+        <!-- Dynamic 1..10 Prompt Areas OR >10 Auto-Workload Banner -->
+        <div id="batchInputsArea"></div>
+
+        <!-- SINGLE-PROMPT (N=1) DETAILED VIEW -->
+        <div id="singleCompareSection" style="display:none">
+          <div id="promptOutCard" class="prompt-out-card">
+            <div class="prompt-out-meta">
+              <span id="promptModeBadge" style="font-weight:600;color:var(--ink-2)">Ready</span>
+              <span id="promptParityBadge" class="ok-text"></span>
             </div>
-            <button id="promptRunBtn" class="btn btn-primary" onclick="runPromptCompare()">Generate &amp; Compare KV</button>
+            <div id="promptOutText" class="prompt-out-text"></div>
+          </div>
+
+          <div id="promptCompareBody" style="display:none">
+            <div class="gpu-summary-5">
+              <div class="stat-cell"><div class="lbl">Prompt + Output Used</div><div id="pcUsed" class="val">-</div></div>
+              <div class="stat-cell"><div class="lbl">Traditional Reserved (Worst-Case)</div><div id="pcTrad" class="val" style="color:var(--trad)">-</div></div>
+              <div class="stat-cell"><div class="lbl">Paged Allocated (Lazy Blocks)</div><div id="pcPaged" class="val" style="color:var(--paged)">-</div></div>
+              <div class="stat-cell"><div class="lbl">KV VRAM Saved</div><div id="pcSaved" class="val" style="color:var(--paged)">-</div></div>
+              <div class="stat-cell"><div class="lbl">Users Fitting in 1 GB KV Pool</div><div id="pcConc" class="val">-</div></div>
+            </div>
+
+            <div class="ruler-block" style="border-top:none;padding-top:4px">
+              <div class="sec-head">
+                <h2>Proportional VRAM Footprint (0 &rarr; Traditional Worst-Case Reservation)</h2>
+                <div class="legend" style="margin:0">
+                  <span><i class="box-sw" style="background:#2b5b84"></i>Prompt KV</span>
+                  <span><i class="box-sw" style="background:#0f766e"></i>Generated KV</span>
+                  <span><i class="box-sw hatch"></i>Reserved &amp; Wasted</span>
+                  <span><i class="box-sw" style="background:#ecfdf5;border-color:#0f766e"></i>Reclaimed VRAM</span>
+                </div>
+              </div>
+              <canvas id="promptRulerCanvas" style="width:100%;height:112px;display:block;border:1px solid var(--border);border-radius:4px;background:#fff"></canvas>
+            </div>
+
+            <div class="split-2" style="margin-top:14px">
+              <div>
+                <div class="sec-head">
+                  <h2>Paged Physical KV Blocks (<span id="pcBlkTitle">B = 8</span>)</h2>
+                  <span class="hint">Blue = prompt &middot; Teal = generated &middot; Grey = unused tail &lt; B</span>
+                </div>
+                <div id="pcBlockGrid" class="blk-grid-wrap"></div>
+              </div>
+              <div>
+                <div class="sec-head">
+                  <h2>Token-to-Block Inspector</h2>
+                  <span class="hint">Click any prompt or reply token to locate its GPU slot</span>
+                </div>
+                <div id="pcTokenChips" class="tok-chips"></div>
+                <div id="pcTokenDetail" class="translator">Click any token above to verify its physical KV block and slot.</div>
+              </div>
+            </div>
           </div>
         </div>
 
-        <div id="promptOutCard" class="prompt-out-card">
-          <div class="prompt-out-meta">
-            <span id="promptModeBadge" style="font-weight:600;color:var(--ink-2)">Ready — press Generate &amp; Compare KV</span>
-            <span id="promptParityBadge" class="ok-text"></span>
+        <!-- MULTI-USER (N=2..200) RESOURCE ALLOCATION VIEW -->
+        <div id="batchCompareSection" style="display:none">
+          <div id="batchModeBanner" class="prompt-out-card" style="margin-bottom:12px">
+            <div class="prompt-out-meta" style="margin:0">
+              <span id="batchModeLabel" style="font-weight:600;color:var(--ink-2)">-</span>
+              <span id="batchSubStat" class="ok-text"></span>
+            </div>
           </div>
-          <div id="promptOutText" class="prompt-out-text">Enter any prompt above and click Generate &amp; Compare KV to inspect its generated answer and exact Traditional vs. Paged KV allocation.</div>
-        </div>
 
-        <div id="promptCompareBody" style="display:none">
           <div class="gpu-summary-5">
-            <div class="stat-cell"><div class="lbl">Prompt + Output Used</div><div id="pcUsed" class="val">-</div></div>
-            <div class="stat-cell"><div class="lbl">Traditional Reserved (Worst-Case)</div><div id="pcTrad" class="val" style="color:var(--trad)">-</div></div>
-            <div class="stat-cell"><div class="lbl">Paged Allocated (Lazy Blocks)</div><div id="pcPaged" class="val" style="color:var(--paged)">-</div></div>
-            <div class="stat-cell"><div class="lbl">KV VRAM Saved</div><div id="pcSaved" class="val" style="color:var(--paged)">-</div></div>
-            <div class="stat-cell"><div class="lbl">Users Fitting in 1 GB KV Pool</div><div id="pcConc" class="val">-</div></div>
+            <div class="stat-cell"><div class="lbl">Requests Served</div><div id="bcCount" class="val">-</div></div>
+            <div class="stat-cell"><div class="lbl">Peak Concurrent (Paged vs Trad)</div><div id="bcPeakRun" class="val">-</div></div>
+            <div class="stat-cell"><div class="lbl">Total Traditional Reserved</div><div id="bcTradMb" class="val" style="color:var(--trad)">-</div></div>
+            <div class="stat-cell"><div class="lbl">Total Paged Allocated (% Saved)</div><div id="bcPagedMb" class="val" style="color:var(--paged)">-</div></div>
+            <div class="stat-cell"><div class="lbl">Total Steps (Paged vs Trad)</div><div id="bcSteps" class="val">-</div></div>
           </div>
 
+          <!-- Shared Resource Timeline Rulers inside Tab 3 -->
           <div class="ruler-block" style="border-top:none;padding-top:4px">
-            <div class="sec-head">
-              <h2>Proportional VRAM Footprint (0 &rarr; Traditional Worst-Case Reservation)</h2>
-              <div class="legend" style="margin:0">
-                <span><i class="box-sw" style="background:#2b5b84"></i>Prompt KV</span>
-                <span><i class="box-sw" style="background:#0f766e"></i>Generated KV</span>
-                <span><i class="box-sw hatch"></i>Reserved &amp; Wasted</span>
-                <span><i class="box-sw" style="background:#ecfdf5;border-color:#0f766e"></i>Reclaimed VRAM</span>
+            <div class="toolbar" style="margin-bottom:10px;padding:7px 10px">
+              <div class="tool-group">
+                <button id="batchPlayBtn" class="btn btn-primary" onclick="toggleBatchPlay()">Play Allocation</button>
+                <button class="btn" onclick="stepBatchBy(-1)">&larr;</button>
+                <button class="btn" onclick="stepBatchBy(1)">&rarr;</button>
+              </div>
+              <div class="scrubber">
+                <input id="batchStepSlider" type="range" min="0" max="100" value="0" oninput="jumpBatchStep(this.value)" />
+                <span id="batchStepBadge" class="mono-num">Step 0 / 0</span>
               </div>
             </div>
-            <canvas id="promptRulerCanvas" style="width:100%;height:112px;display:block;border:1px solid var(--border);border-radius:4px;background:#fff"></canvas>
+
+            <div class="ruler-row">
+              <div class="ruler-meta">
+                <div class="method-title">Traditional Contiguous Pool <span class="tag-line">&mdash; upfront worst-case slice per user</span></div>
+                <div class="metrics-inline">
+                  <span>Used: <b id="btUtil">0%</b></span>
+                  <span>Wasted: <b id="btWaste" style="color:var(--trad)">0</b></span>
+                  <span>Ext. Frag: <b id="btExt">0%</b></span>
+                  <span>Active / Queue: <b id="btRun">0 / 0</b></span>
+                </div>
+              </div>
+              <canvas id="batchTradRuler" class="ruler-canvas"></canvas>
+              <div id="batchTradCap" class="ruler-caption"></div>
+            </div>
+
+            <div class="ruler-row">
+              <div class="ruler-meta">
+                <div class="method-title">Paged KV Pool <span class="tag-line">&mdash; fixed blocks shared dynamically across all active users</span></div>
+                <div class="metrics-inline">
+                  <span>Used: <b id="bpUtil" style="color:var(--paged)">0%</b></span>
+                  <span>Wasted: <b id="bpWaste">0</b></span>
+                  <span>Ext. Frag: <b style="color:var(--paged)">0.0%</b></span>
+                  <span>Active / Queue: <b id="bpRun">0 / 0</b></span>
+                </div>
+              </div>
+              <canvas id="batchPagedRuler" class="ruler-canvas"></canvas>
+              <div id="batchPagedCap" class="ruler-caption"></div>
+            </div>
           </div>
 
-          <div class="split-2" style="margin-top:14px">
-            <div>
-              <div class="sec-head">
-                <h2>Paged Physical KV Blocks (<span id="pcBlkTitle">B = 8</span>)</h2>
-                <span class="hint">Blue = prompt &middot; Teal = generated &middot; Grey = unused tail &lt; B</span>
-              </div>
-              <div id="pcBlockGrid" class="blk-grid-wrap"></div>
-            </div>
-            <div>
-              <div class="sec-head">
-                <h2>Token-to-Block Inspector</h2>
-                <span class="hint">Click any prompt or reply token to locate its GPU slot</span>
-              </div>
-              <div id="pcTokenChips" class="tok-chips"></div>
-              <div id="pcTokenDetail" class="translator">Click any token above to verify its physical KV block and slot.</div>
-            </div>
+          <div class="sec-head" style="margin-top:8px">
+            <h2 id="batchResultsTitle">Per-User Prompt, Reply &amp; KV Block Breakdown</h2>
+            <span id="batchResultsHint" class="hint">Showing Traditional contiguous reservation vs. interleaved Paged KV blocks</span>
           </div>
+          <div id="batchResultsContainer"></div>
         </div>
       </section>
     </div>
@@ -947,13 +1094,18 @@ function switchTab(name, btn) {
   btn.classList.add("active");
   document.getElementById("viewToggle").style.display = name === "sim" ? "inline-flex" : "none";
   if (name === "gpu") {
-    if (promptCompareData) setTimeout(() => drawPromptCompareRuler(promptCompareData), 10);
-    else if (!envIsCuda) runPromptCompare();
+    rebuildBatchInputs();
+    if (batchCompareData) setTimeout(() => renderBatchStep(), 10);
+    else if (promptCompareData) setTimeout(() => drawPromptCompareRuler(promptCompareData), 10);
+    else if (!envIsCuda) runBatchOrSingle();
+  } else {
+    stopBatchPlay();
   }
 }
 
 window.addEventListener("resize", () => {
   if (promptCompareData) drawPromptCompareRuler(promptCompareData);
+  if (batchCompareData) renderBatchStep();
 });
 
 function setViewMode(mode, btn) {
@@ -1450,17 +1602,285 @@ async function runGpuDemo(mode) {
   applyGpuPayload(await res.json());
 }
 
+const DEFAULT_BATCH_PROMPTS = [
+  "Explain in 2 sentences why operating systems use memory paging.",
+  "What is a KV cache in large language models? Answer concisely.",
+  "Give one advantage of fixed-size memory blocks over contiguous allocation.",
+  "Explain the difference between internal and external memory fragmentation.",
+  "How does Copy-on-Write save memory when two users share a system prompt?",
+  "Why is GPU VRAM more constrained during LLM decode than training?",
+  "What is Grouped-Query Attention and how does it reduce KV-cache size?",
+  "Summarize CPU swap preemption versus recomputing KV states.",
+  "Why is block_size = 4 or 8 preferred over block_size = 256 for paging?",
+  "Write a 2-sentence analogy explaining page tables to a non-technical reader."
+];
+
+let savedUserPrompts = [...DEFAULT_BATCH_PROMPTS];
+let savedUserMaxOuts = [256, 512, 256, 512, 256, 128, 256, 512, 256, 128];
+
 let promptCompareData = null;
 let selectedPromptToken = null;
+let batchCompareData = null;
+let batchCurStep = 0;
+let batchTimer = null;
+
+function escHtml(s) {
+  return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+function setBatchPreset(n) {
+  document.getElementById("batchCount").value = String(n);
+  rebuildBatchInputs();
+}
+
+function saveCurrentPromptInputs() {
+  for (let i = 0; i < 10; i++) {
+    const pEl = document.getElementById(`batchPrompt_${i}`);
+    const mEl = document.getElementById(`batchMaxOut_${i}`);
+    if (pEl) savedUserPrompts[i] = pEl.value;
+    if (mEl) savedUserMaxOuts[i] = Number(mEl.value);
+  }
+}
+
+function rebuildBatchInputs() {
+  saveCurrentPromptInputs();
+  let n = Number(document.getElementById("batchCount").value || 5);
+  n = Math.max(1, Math.min(200, Math.floor(n)));
+  const area = document.getElementById("batchInputsArea");
+  const singlePills = document.getElementById("singlePresetPills");
+  const runBtn = document.getElementById("batchRunBtn");
+
+  if (n > 10) {
+    singlePills.style.display = "none";
+    runBtn.textContent = `Generate & Run ${n}-Request Workload`;
+    area.innerHTML = `
+      <div class="batch-auto-banner">
+        <b>Auto-Workload Mode Active (${n} requests &gt; 10):</b> Individual prompt boxes are hidden above 10 users.
+        Clicking <b>Generate &amp; Run ${n}-Request Workload</b> automatically generates <b>${n} unique user prompts</b>,
+        mixed arrival times, and varied output budgets (<code>128 / 256 / 512</code> tokens) to demonstrate shared GPU KV contention.
+      </div>`;
+    return;
+  }
+
+  singlePills.style.display = (n === 1) ? "flex" : "none";
+  runBtn.textContent = (n === 1) ? "Generate & Compare KV" : `Run ${n} Concurrent Prompts`;
+
+  const rows = [];
+  for (let i = 0; i < n; i++) {
+    const val = savedUserPrompts[i] || DEFAULT_BATCH_PROMPTS[i % DEFAULT_BATCH_PROMPTS.length];
+    const mo = savedUserMaxOuts[i] || 256;
+    rows.push(`
+      <div class="batch-row">
+        <span class="batch-uid"><span style="display:inline-block;width:8px;height:8px;border-radius:2px;background:${PALETTE[i % PALETTE.length]};margin-right:5px"></span>User #${i}</span>
+        <input id="batchPrompt_${i}" type="text" value="${escHtml(val).replace(/"/g, '&quot;')}" />
+        <span class="tool-label">Max Out</span>
+        <select id="batchMaxOut_${i}">
+          <option value="128" ${mo === 128 ? "selected" : ""}>128 tok</option>
+          <option value="256" ${mo === 256 ? "selected" : ""}>256 tok</option>
+          <option value="512" ${mo === 512 ? "selected" : ""}>512 tok</option>
+        </select>
+      </div>`);
+  }
+  area.innerHTML = `<div class="batch-rows">${rows.join("")}</div>`;
+}
 
 function setPromptPreset(text) {
-  document.getElementById("promptInput").value = text;
-  runPromptCompare();
+  const el = document.getElementById("batchPrompt_0");
+  if (el) el.value = text;
+  savedUserPrompts[0] = text;
+  runBatchOrSingle();
 }
 
 function selectPromptToken(pos) {
   selectedPromptToken = Number(pos);
   renderPromptCompare();
+}
+
+function stopBatchPlay() {
+  if (batchTimer) { clearInterval(batchTimer); batchTimer = null; }
+  const btn = document.getElementById("batchPlayBtn");
+  if (btn) btn.textContent = "Play Allocation";
+}
+
+function toggleBatchPlay() {
+  if (!batchCompareData) return;
+  if (batchTimer) { stopBatchPlay(); return; }
+  const maxStep = Math.max(batchCompareData.traditional.steps, batchCompareData.paged.steps) - 1;
+  if (batchCurStep >= maxStep) batchCurStep = 0;
+  document.getElementById("batchPlayBtn").textContent = "Pause";
+  batchTimer = setInterval(() => {
+    if (batchCurStep >= maxStep) { stopBatchPlay(); return; }
+    batchCurStep += 1;
+    renderBatchStep();
+  }, 85);
+}
+
+function stepBatchBy(delta) {
+  if (!batchCompareData) return;
+  stopBatchPlay();
+  const maxStep = Math.max(batchCompareData.traditional.steps, batchCompareData.paged.steps) - 1;
+  batchCurStep = Math.max(0, Math.min(maxStep, batchCurStep + delta));
+  renderBatchStep();
+}
+
+function jumpBatchStep(v) {
+  stopBatchPlay();
+  batchCurStep = Number(v);
+  renderBatchStep();
+}
+
+function renderBatchStep() {
+  const d = batchCompareData;
+  if (!d) return;
+  const cap = d.params.capacity;
+  const bs = d.params.block;
+  const maxStep = Math.max(d.traditional.steps, d.paged.steps) - 1;
+  batchCurStep = Math.max(0, Math.min(maxStep, batchCurStep));
+
+  document.getElementById("batchStepSlider").max = maxStep;
+  document.getElementById("batchStepSlider").value = batchCurStep;
+  document.getElementById("batchStepBadge").textContent = `Step ${batchCurStep} / ${maxStep}`;
+
+  const tDone = batchCurStep >= d.traditional.steps;
+  const tF = tDone ? null : d.traditional.frames[batchCurStep];
+  const pDone = batchCurStep >= d.paged.steps;
+  const pF = pDone ? null : d.paged.frames[batchCurStep];
+
+  document.getElementById("btUtil").textContent = tF ? `${(100 * tF.used / cap).toFixed(1)}%` : "Done";
+  document.getElementById("btWaste").textContent = tF ? (tF.allocated - tF.used) : "0";
+  document.getElementById("btExt").textContent = tF ? `${(100 * tF.external).toFixed(1)}%` : "0%";
+  document.getElementById("btRun").textContent = tF ? `${tF.running} / ${tF.queue}` : "0 / 0";
+
+  document.getElementById("bpUtil").textContent = pF ? `${(100 * pF.used / cap).toFixed(1)}%` : "Done";
+  document.getElementById("bpWaste").textContent = pF ? (pF.allocated - pF.used) : "0";
+  document.getElementById("bpRun").textContent = pF ? `${pF.running} / ${pF.queue}` : "0 / 0";
+
+  document.getElementById("batchTradCap").innerHTML = tDone
+    ? `<span class="ok-text">Finished in ${d.traditional.steps} steps (avg util ${d.traditional.summary["Utilisation %"]}%)</span>`
+    : `<span class="${tF.blocked ? "warn-text" : ""}">${tF.narrator}</span>`;
+  document.getElementById("batchPagedCap").innerHTML = pDone
+    ? `<span class="ok-text">Finished in ${d.paged.steps} steps (avg util ${d.paged.summary["Utilisation %"]}%)</span>`
+    : `<span class="ok-text">${pF.narrator}</span>`;
+
+  const tRle = tDone ? [0, cap] : d.traditional.maps[batchCurStep];
+  const pRle = pDone ? [0, cap] : d.paged.maps[batchCurStep];
+  drawRuler(document.getElementById("batchTradRuler"), tRle, cap, bs, false);
+  drawRuler(document.getElementById("batchPagedRuler"), pRle, cap, bs, true);
+}
+
+function renderBatchCompare() {
+  const d = batchCompareData;
+  if (!d) return;
+  document.getElementById("singleCompareSection").style.display = "none";
+  document.getElementById("batchCompareSection").style.display = "block";
+
+  document.getElementById("batchModeLabel").textContent = d.mode_label;
+  document.getElementById("batchSubStat").textContent =
+    `Pool: ${d.params.capacity} tok (${d.capacity_mb} MB) · B=${d.params.block} · Traditional Ext.Frag ${d.traditional.summary["External fragmentation %"]}% vs Paged 0.0%`;
+
+  const pSum = d.paged.summary;
+  const tSum = d.traditional.summary;
+  document.getElementById("bcCount").textContent = `${pSum["Completed"]} / ${d.params.n}`;
+  document.getElementById("bcPeakRun").textContent = `${pSum["Running requests (peak)"]} vs ${tSum["Running requests (peak)"]}`;
+  document.getElementById("bcTradMb").textContent = `${d.total_trad_mb.toFixed(1)} MB`;
+  document.getElementById("bcPagedMb").textContent = `${d.total_paged_mb.toFixed(1)} MB (${d.saved_pct}%)`;
+  document.getElementById("bcSteps").textContent = `${d.paged.steps} vs ${d.traditional.steps}`;
+
+  const peakStepPaged = d.paged.frames.reduce((best, f, idx, arr) => f.running > arr[best].running ? idx : best, 0);
+  batchCurStep = Math.min(Math.max(0, peakStepPaged), Math.max(d.traditional.steps, d.paged.steps) - 1);
+  renderBatchStep();
+
+  const container = document.getElementById("batchResultsContainer");
+  if (!d.auto_mode) {
+    document.getElementById("batchResultsTitle").textContent = `Custom Multi-User Prompts (${d.params.n} Concurrent Requests)`;
+    document.getElementById("batchResultsHint").textContent = "Each user prompt, generated output, Wait latency, and interleaved VRAM block list";
+    container.innerHTML = `<div class="user-res-grid">` + d.requests.map((r, idx) => {
+      const col = PALETTE[idx % PALETTE.length];
+      const chips = r.blocks.map(b => `<span class="blk-chip" style="background:${col}">Blk ${b}</span>`).join("");
+      return `
+        <div class="user-res-card">
+          <div style="display:flex;justify-content:space-between;align-items:baseline;margin-bottom:4px">
+            <b style="color:${col}">User #${r.rid}</b>
+            <span style="font-family:var(--mono);font-size:0.75rem;color:var(--paged)">${r.paged_mb.toFixed(2)} MB vs ${r.trad_mb.toFixed(2)} MB (${r.saved_pct}% saved)</span>
+          </div>
+          <div style="font-size:0.8rem;color:var(--muted);margin-bottom:5px"><b>Prompt (${r.prompt_len} tok):</b> ${escHtml(r.prompt)}</div>
+          <div style="font-size:0.83rem;color:var(--ink);margin-bottom:7px;line-height:1.45"><b>Output (${r.gen_len} tok):</b> ${escHtml(r.output)}</div>
+          <div style="font-size:0.75rem;color:var(--muted);margin-bottom:5px">Wait steps: Trad <b>${r.trad_wait ?? "-"}</b> vs Paged <b>${r.paged_wait ?? "-"}</b> &middot; Parity: <b style="color:var(--paged)">${r.match ? "100% Match" : "Mismatch"}</b></div>
+          <div>${chips}</div>
+        </div>`;
+    }).join("") + `</div>`;
+  } else {
+    document.getElementById("batchResultsTitle").textContent = `Auto-Generated ${d.params.n}-Request Workload (${d.requests.length} Users)`;
+    document.getElementById("batchResultsHint").textContent = `Generated automatically for N > 10 · Traditional wait avg ${tSum["Waiting steps (avg)"]} vs Paged avg ${pSum["Waiting steps (avg)"]}`;
+    container.innerHTML = `
+      <div class="tbl-scroll">
+        <table class="clean-tbl" style="margin-top:0">
+          <thead>
+            <tr>
+              <th>User</th>
+              <th>Auto-Generated Prompt</th>
+              <th>Prompt + Out / Max</th>
+              <th>Trad MB</th>
+              <th>Paged MB</th>
+              <th>Saved %</th>
+              <th>Wait (Trad / Paged)</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${d.requests.map(r => `
+              <tr>
+                <td class="num"><b>#${r.rid}</b></td>
+                <td style="font-size:0.8rem">${escHtml(r.prompt)}</td>
+                <td class="num">${r.prompt_len}+${r.gen_len} / ${r.max_out}</td>
+                <td class="num" style="color:var(--trad)">${r.trad_mb.toFixed(2)}</td>
+                <td class="num" style="color:var(--paged)">${r.paged_mb.toFixed(2)}</td>
+                <td class="num"><b>${r.saved_pct}%</b></td>
+                <td class="num">${r.trad_wait ?? "-"} / ${r.paged_wait ?? "-"}</td>
+              </tr>
+            `).join("")}
+          </tbody>
+        </table>
+      </div>`;
+  }
+}
+
+async function runBatchOrSingle() {
+  saveCurrentPromptInputs();
+  stopBatchPlay();
+  let n = Number(document.getElementById("batchCount").value || 5);
+  n = Math.max(1, Math.min(200, Math.floor(n)));
+  document.getElementById("batchCount").value = String(n);
+
+  if (n === 1) {
+    await runPromptCompare();
+    return;
+  }
+
+  const cap = Number(document.getElementById("batchCap").value);
+  const block_size = Number(document.getElementById("batchBlock").value);
+  const btn = document.getElementById("batchRunBtn");
+  btn.disabled = true;
+  btn.textContent = "Running...";
+  document.getElementById("singleCompareSection").style.display = "none";
+  document.getElementById("batchCompareSection").style.display = "block";
+  document.getElementById("batchModeLabel").textContent = n > 10
+    ? `Auto-generating ${n} prompts & simulating Traditional vs. Paged resource contention...`
+    : `Executing ${n} concurrent prompts (Traditional vs. Paged KV)...`;
+
+  try {
+    const prompts = savedUserPrompts.slice(0, n);
+    const max_outs = savedUserMaxOuts.slice(0, n);
+    const res = await fetch("/api/batch_compare", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ prompts, max_outs, num_requests: n, capacity: cap, block_size, max_new: 36, seed: 42 }),
+    });
+    batchCompareData = await res.json();
+    renderBatchCompare();
+  } finally {
+    btn.disabled = false;
+    rebuildBatchInputs();
+  }
 }
 
 function drawPromptCompareRuler(d) {
@@ -1489,13 +1909,11 @@ function drawPromptCompareRuler(d) {
     const m = ctx.measureText(rightTxt);
     ctx.fillText(rightTxt, barX + barW - m.width, y - 6);
 
-    // Background track
     ctx.fillStyle = isPaged ? "#ecfdf5" : "#f3f4f6";
     ctx.fillRect(barX, y, barW, barH);
     ctx.strokeStyle = isPaged ? "#99f6e4" : "#d1d5db";
     ctx.strokeRect(barX, y, barW, barH);
 
-    // Prompt + Generated
     const pW = (d.prompt_len / total) * barW;
     const gW = (d.gen_len / total) * barW;
     ctx.fillStyle = "#2b5b84";
@@ -1503,7 +1921,6 @@ function drawPromptCompareRuler(d) {
     ctx.fillStyle = "#0f766e";
     ctx.fillRect(barX + pW, y, gW, barH);
 
-    // Wasted hatch
     const wasteStart = barX + pW + gW;
     const allocEnd = xOf(allocToks);
     const wW = Math.max(0, allocEnd - wasteStart);
@@ -1540,6 +1957,8 @@ function renderPromptCompare() {
   const d = promptCompareData;
   if (!d) return;
 
+  document.getElementById("batchCompareSection").style.display = "none";
+  document.getElementById("singleCompareSection").style.display = "block";
   document.getElementById("promptCompareBody").style.display = "block";
   document.getElementById("promptModeBadge").textContent = d.mode_label;
   document.getElementById("promptParityBadge").textContent =
@@ -1554,7 +1973,6 @@ function renderPromptCompare() {
 
   document.getElementById("pcBlkTitle").textContent = `B = ${d.block_size}, ${d.blocks.length} blocks × ${d.kb_per_token.toFixed(0)} KB/tok`;
 
-  // Render per-block grid
   const bs = d.block_size;
   const gridHtml = d.blocks.map((physBlk, blkIdx) => {
     const slots = [];
@@ -1577,10 +1995,9 @@ function renderPromptCompare() {
   }).join("");
   document.getElementById("pcBlockGrid").innerHTML = gridHtml;
 
-  // Render token chips
   const chipsHtml = d.tokens.map(t => {
     const selCls = selectedPromptToken === t.pos ? "sel" : "";
-    const safeTxt = t.text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/\n/g, "\\n");
+    const safeTxt = escHtml(t.text).replace(/\n/g, "\\n");
     return `<button class="tok-chip ${t.kind} ${selCls}" onclick="selectPromptToken(${t.pos})">${safeTxt}</button>`;
   }).join("");
   document.getElementById("pcTokenChips").innerHTML = chipsHtml;
@@ -1589,7 +2006,7 @@ function renderPromptCompare() {
     const tk = d.tokens[selectedPromptToken];
     const tradEnd = d.trad_reserved_tokens - 1;
     document.getElementById("pcTokenDetail").innerHTML =
-      `<b>Token p=${tk.pos}</b> ("${tk.text.replace(/\n/g, "\\n")}", ${tk.kind === "prompt" ? "Prompt" : "Generated"}) &mdash; ` +
+      `<b>Token p=${tk.pos}</b> ("${escHtml(tk.text).replace(/\n/g, "\\n")}", ${tk.kind === "prompt" ? "Prompt" : "Generated"}) &mdash; ` +
       `Paged: <code>tables[0][${tk.pos} // ${bs}] * ${bs} + (${tk.pos} mod ${bs}) = Blk ${tk.phys_blk} * ${bs} + ${tk.offset} = <b>Slot ${tk.slot}</b></code> ` +
       `(while Traditional holds slots 0..${tradEnd} locked upfront)`;
   } else {
@@ -1601,12 +2018,15 @@ function renderPromptCompare() {
 }
 
 async function runPromptCompare() {
-  const prompt = document.getElementById("promptInput").value.trim();
-  const max_out = Number(document.getElementById("promptMaxOut").value);
-  const block_size = Number(document.getElementById("promptBlock").value);
-  const btn = document.getElementById("promptRunBtn");
+  saveCurrentPromptInputs();
+  const prompt = savedUserPrompts[0] || DEFAULT_BATCH_PROMPTS[0];
+  const max_out = savedUserMaxOuts[0] || 256;
+  const block_size = Number(document.getElementById("batchBlock").value);
+  const btn = document.getElementById("batchRunBtn");
   btn.disabled = true;
   btn.textContent = "Running...";
+  document.getElementById("batchCompareSection").style.display = "none";
+  document.getElementById("singleCompareSection").style.display = "block";
   document.getElementById("promptModeBadge").textContent = "Executing Traditional vs. Paged KV generation...";
   try {
     const res = await fetch("/api/prompt_compare", {
@@ -1619,9 +2039,11 @@ async function runPromptCompare() {
     renderPromptCompare();
   } finally {
     btn.disabled = false;
-    btn.textContent = "Generate & Compare KV";
+    rebuildBatchInputs();
   }
 }
+
+rebuildBatchInputs();
 
 if (window.__BOOT__) {
   applyEnv(window.__BOOT__.env);
