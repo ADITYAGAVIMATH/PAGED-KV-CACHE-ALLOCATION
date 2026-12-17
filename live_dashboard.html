@@ -1865,6 +1865,9 @@ async function streamNdjson(url, payload, onEvent) {
     body: JSON.stringify(payload),
     signal: activeStreamCtrl.signal,
   });
+  if (!res.ok) {
+    throw new Error(`HTTP ${res.status} on ${url} — restart 'python dashboard_server.py' and refresh page.`);
+  }
   const reader = res.body.getReader();
   const dec = new TextDecoder();
   let buf = "";
