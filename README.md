@@ -17,7 +17,7 @@ An OS-inspired **Paged KV-Cache** simulator and GPU proof-of-concept comparing t
 | `performance.py` | Computes utilisation, internal/external fragmentation, wait times, and wasted MB. |
 | `advanced_cache.py` | `SharedPagedAllocator` (prefix sharing + Copy-on-Write) and `simulate_with_swap` (CPU RAM swap preemption). |
 | `experiments.py` | Generates CSV tables and PNG charts in `results/`. |
-| `dashboard_server.py` + `live_dashboard.html` | **Zero-dependency live animated dashboard** (`http://127.0.0.1:8502`), works identically on laptop & GPU PC. |
+| `dashboard_server.py` + `live_dashboard.html` | **Zero-dependency editorial live visualizer** (`http://127.0.0.1:8502`) with Simple Story View (Notebooks vs. Sticky Pads), Technical GPU Grid, and Token Address Spotlight. |
 | `app.py` | 3-tab Streamlit dashboard (Simulator, Prefix Sharing & CPU Swap, GPU LLM Status). |
 | `Paged_KV_Cache_Report.docx` / `.pdf` | 9-page standard academic report covering Review 1 & Review 2 deliverables. |
 | `Paged_KV_Cache_Presentation.pptx` | 10-slide pictorial presentation deck for project review. |
