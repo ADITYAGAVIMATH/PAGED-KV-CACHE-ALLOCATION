@@ -757,8 +757,12 @@ let curStep = 0;
 let timer = null;
 let viewMode = "both";
 let selectedRid = null;
+let selectedTokenPos = null;
 let prevTradCells = null;
 let prevPagedCells = null;
+let tradFlash = null;
+let pagedFlash = null;
+let animFrameId = null;
 
 function switchTab(name, btn) {
   document.querySelectorAll(".panel").forEach(p => p.classList.remove("active"));
@@ -799,8 +803,11 @@ async function loadEnv() {
 async function loadSim() {
   stopPlay();
   selectedRid = null;
+  selectedTokenPos = null;
   prevTradCells = null;
   prevPagedCells = null;
+  tradFlash = null;
+  pagedFlash = null;
   const n = document.getElementById("scenario").value;
   const cap = document.getElementById("capacity").value;
   const bs = document.getElementById("blockSize").value;
@@ -830,8 +837,8 @@ function decodeRle(rle, cap) {
   return out;
 }
 
-function drawMemoryGrid(canvas, rle, capacity, blockSize, isPaged, prevCells, highlightRid) {
-  if (!canvas || canvas.clientWidth === 0) return null;
+function drawMemoryGrid(canvas, rle, capacity, blockSize, isPaged, prevCells, flashArr, highlightRid, spotlightSlot) {
+  if (!canvas || canvas.clientWidth === 0) return { cells: null, flash: flashArr };
   const dpr = window.devicePixelRatio || 1;
   const w = canvas.clientWidth;
   const h = canvas.clientHeight;
@@ -841,6 +848,17 @@ function drawMemoryGrid(canvas, rle, capacity, blockSize, isPaged, prevCells, hi
   ctx.scale(dpr, dpr);
 
   const cells = decodeRle(rle, capacity);
+  if (!flashArr || flashArr.length !== capacity) flashArr = new Float32Array(capacity);
+  for (let i = 0; i < capacity; i++) {
+    if (prevCells && prevCells[i] === 0 && cells[i] !== 0) {
+      flashArr[i] = 1.0;
+    } else if (flashArr[i] > 0.02) {
+      flashArr[i] *= 0.82;
+    } else {
+      flashArr[i] = 0;
+    }
+  }
+
   const cols = capacity <= 2048 ? 64 : 128;
   const rows = Math.ceil(capacity / cols);
   const cw = w / cols;
@@ -863,23 +881,18 @@ function drawMemoryGrid(canvas, rle, capacity, blockSize, isPaged, prevCells, hi
       ctx.fillStyle = targetVal !== null ? "rgba(214,211,205,0.28)" : "#d6d3cd";
     } else {
       const col = PALETTE[(val - 2) % PALETTE.length];
-      if (targetVal !== null && val !== targetVal) {
-        ctx.fillStyle = "rgba(148,163,184,0.24)";
-      } else {
-        ctx.fillStyle = col;
-      }
+      ctx.fillStyle = (targetVal !== null && val !== targetVal) ? "rgba(148,163,184,0.22)" : col;
     }
     ctx.fillRect(x, y, Math.max(1, cw - 0.5), Math.max(1, ch - 0.5));
 
-    // Pulse highlight on freshly allocated cells
-    if (prevCells && prevCells[i] === 0 && val !== 0) {
-      ctx.fillStyle = "rgba(255,255,255,0.55)";
+    if (flashArr[i] > 0.03) {
+      ctx.fillStyle = `rgba(255,255,255,${(flashArr[i] * 0.72).toFixed(2)})`;
       ctx.fillRect(x, y, Math.max(1, cw - 0.5), Math.max(1, ch - 0.5));
     }
     if (targetVal !== null && val === targetVal) {
-      ctx.strokeStyle = "#ffffff";
-      ctx.lineWidth = 1.1;
-      ctx.strokeRect(x + 0.5, y + 0.5, Math.max(1, cw - 1), Math.max(1, ch - 1));
+      ctx.strokeStyle = "rgba(255,255,255,0.85)";
+      ctx.lineWidth = 0.9;
+      ctx.strokeRect(x + 0.4, y + 0.4, Math.max(1, cw - 0.8), Math.max(1, ch - 0.8));
     }
   }
 
@@ -892,7 +905,20 @@ function drawMemoryGrid(canvas, rle, capacity, blockSize, isPaged, prevCells, hi
       ctx.strokeRect(c * cw, r * ch, cw * Math.min(blockSize, cols - c), ch);
     }
   }
-  return cells;
+
+  // Spotlight the exact translated physical slot p -> slot
+  if (spotlightSlot !== null && spotlightSlot >= 0 && spotlightSlot < capacity) {
+    const r = Math.floor(spotlightSlot / cols);
+    const c = spotlightSlot % cols;
+    const x = c * cw;
+    const y = r * ch;
+    ctx.fillStyle = "#f59e0b";
+    ctx.fillRect(x - 1, y - 1, cw + 2, ch + 2);
+    ctx.strokeStyle = "#ffffff";
+    ctx.lineWidth = 1.6;
+    ctx.strokeRect(x - 2, y - 2, cw + 4, ch + 4);
+  }
+  return { cells, flash: flashArr };
 }
 
 function renderShelves(containerId, waitId, frame, capacity, blockSize, isPaged, done, totalSteps, avgUtil) {
@@ -1003,6 +1029,12 @@ function drawUtilChart() {
 
 function selectReq(rid) {
   selectedRid = (selectedRid === rid) ? null : rid;
+  selectedTokenPos = null;
+  renderStep();
+}
+
+function setTokenPos(pos) {
+  selectedTokenPos = Number(pos);
   renderStep();
 }
 
@@ -1056,18 +1088,14 @@ function renderStep() {
   renderShelves("tradShelves", "tradWaitStrip", tF, cap, bs, false, tDone, simData.traditional.steps, simData.traditional.summary["Utilisation %"]);
   renderShelves("pagedShelves", "pagedWaitStrip", pF, cap, bs, true, pDone, simData.paged.steps, simData.paged.summary["Utilisation %"]);
 
-  if (viewMode === "both" || viewMode === "tech") {
-    const tRle = tDone ? [0, cap] : simData.traditional.maps[curStep];
-    const pRle = pDone ? [0, cap] : simData.paged.maps[curStep];
-    prevTradCells = drawMemoryGrid(document.getElementById("tradCanvas"), tRle, cap, bs, false, prevTradCells, null);
-    prevPagedCells = drawMemoryGrid(document.getElementById("pagedCanvas"), pRle, cap, bs, true, prevPagedCells, selectedRid);
-  }
-
-  // Page table chips & interactive address translator
+  let spotlightSlot = null;
   const ptBox = document.getElementById("pageTablesBox");
   const trBox = document.getElementById("translatorBox");
   if (pF && Object.keys(pF.tables).length) {
-    if (selectedRid !== null && !(selectedRid in pF.tables)) selectedRid = null;
+    if (selectedRid !== null && !(selectedRid in pF.tables)) {
+      selectedRid = null;
+      selectedTokenPos = null;
+    }
     ptBox.innerHTML = Object.entries(pF.tables).map(([rid, blks]) => {
       const sel = (selectedRid === rid) ? "selected" : "";
       const col = PALETTE[Number(rid) % PALETTE.length];
@@ -1081,21 +1109,36 @@ function renderStep() {
       const blks = pF.tables[selectedRid];
       const reqInfo = pF.active_reqs.find(r => String(r[0]) === selectedRid);
       const tokLen = reqInfo ? reqInfo[2] : blks.length * bs;
-      const samplePos = Math.max(0, tokLen - 1);
-      const blkIdx = Math.floor(samplePos / bs);
-      const offset = samplePos % bs;
+      const maxPos = Math.max(0, tokLen - 1);
+      const pPos = (selectedTokenPos === null) ? maxPos : Math.min(maxPos, selectedTokenPos);
+      const blkIdx = Math.floor(pPos / bs);
+      const offset = pPos % bs;
       const physBlk = blks[blkIdx];
-      const physSlot = physBlk * bs + offset;
-      trBox.innerHTML = `Highlighted <b>Req #${selectedRid}</b> (${tokLen} tokens across ${blks.length} non-contiguous blocks). ` +
-        `Latest token <b>p=${samplePos}</b> &rarr; block_idx=${blkIdx}, offset=${offset} &rarr; ` +
-        `tables[${selectedRid}][${blkIdx}]=<b>Blk ${physBlk}</b> &rarr; <b>Physical Slot ${physSlot}</b>`;
+      spotlightSlot = physBlk * bs + offset;
+      trBox.innerHTML = `
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:6px">
+          <span><b>Req #${selectedRid}</b> (${tokLen} tokens across ${blks.length} blocks)</span>
+          <label style="margin:0;text-transform:none">Inspect token <b>p=${pPos}</b>:</label>
+          <input type="range" min="0" max="${maxPos}" value="${pPos}" oninput="setTokenPos(this.value)" style="flex:1;min-width:120px;accent-color:#f59e0b" />
+        </div>
+        <div>slot = tables[${selectedRid}][${pPos} // ${bs}] &times; ${bs} + (${pPos} mod ${bs}) = <b>Blk ${physBlk}</b> &times; ${bs} + ${offset} = <b style="color:#b45309">Physical Slot ${spotlightSlot}</b> (amber spotlight)</div>`;
     } else {
-      trBox.textContent = "Click any active request above to highlight its scattered blocks in the GPU memory grid and trace translate(p).";
+      trBox.textContent = "Click any active request above to highlight its scattered blocks and scrub token address translation.";
     }
   } else {
     selectedRid = null;
+    selectedTokenPos = null;
     ptBox.innerHTML = `<span style="color:var(--muted);font-size:0.82rem">${pDone ? "All physical blocks returned cleanly." : "No active requests at this step."}</span>`;
     trBox.textContent = "Step forward or press Play Live to inspect active page tables.";
+  }
+
+  if (viewMode === "both" || viewMode === "tech") {
+    const tRle = tDone ? [0, cap] : simData.traditional.maps[curStep];
+    const pRle = pDone ? [0, cap] : simData.paged.maps[curStep];
+    const tOut = drawMemoryGrid(document.getElementById("tradCanvas"), tRle, cap, bs, false, prevTradCells, tradFlash, null, null);
+    const pOut = drawMemoryGrid(document.getElementById("pagedCanvas"), pRle, cap, bs, true, prevPagedCells, pagedFlash, selectedRid, spotlightSlot);
+    if (tOut) { prevTradCells = tOut.cells; tradFlash = tOut.flash; }
+    if (pOut) { prevPagedCells = pOut.cells; pagedFlash = pOut.flash; }
   }
 
   const logBox = document.getElementById("eventLog");
@@ -1134,8 +1177,8 @@ function stepBy(delta) {
   renderStep();
 }
 
-function resetSim() { stopPlay(); prevTradCells = null; prevPagedCells = null; curStep = 0; renderStep(); }
-function jumpStep(v) { stopPlay(); prevTradCells = null; prevPagedCells = null; curStep = Number(v); renderStep(); }
+function resetSim() { stopPlay(); prevTradCells = null; prevPagedCells = null; tradFlash = null; pagedFlash = null; curStep = 0; renderStep(); }
+function jumpStep(v) { stopPlay(); prevTradCells = null; prevPagedCells = null; tradFlash = null; pagedFlash = null; curStep = Number(v); renderStep(); }
 
 function renderAdvTable() {
   const a = simData.advanced;
