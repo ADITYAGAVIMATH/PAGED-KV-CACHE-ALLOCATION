@@ -238,6 +238,35 @@ VERIFIED_QWEN_RESULT = {
 }
 
 
+def build_sim_payload(qs):
+    n = max(5, min(200, int(qs.get("n", ["50"])[0])))
+    cap = max(512, min(8192, int(qs.get("capacity", ["2048"])[0])))
+    bs = int(qs.get("block", ["4"])[0])
+    seed = int(qs.get("seed", ["42"])[0])
+    prefix_len = int(qs.get("prefix_len", ["32"])[0])
+
+    reqs = generate(n, seed)
+    trad = run_trace(reqs, TraditionalAllocator(cap))
+    paged = run_trace(reqs, PagedAllocator(cap, bs))
+
+    adv_recompute = simulate_with_swap(reqs, cap, bs, mode="recompute", prefix_len=0)
+    adv_swap = simulate_with_swap(reqs, cap, bs, mode="swap", prefix_len=0)
+    adv_prefix = simulate_with_swap(reqs, cap, bs, mode="swap", prefix_len=prefix_len)
+    for item in (adv_recompute, adv_swap, adv_prefix):
+        item.pop("history", None)
+
+    return {
+        "params": {"n": n, "capacity": cap, "block": bs, "seed": seed, "prefix_len": prefix_len},
+        "traditional": trad,
+        "paged": paged,
+        "advanced": {
+            "recompute": adv_recompute,
+            "swap": adv_swap,
+            "swap_prefix": adv_prefix,
+        },
+    }
+
+
 class DashboardHandler(BaseHTTPRequestHandler):
     def log_message(self, format, *args):
         return
@@ -252,10 +281,24 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         parsed = urlparse(self.path)
+        qs = parse_qs(parsed.query)
         if parsed.path in ("/", "/index.html"):
             html_path = os.path.join(BASE_DIR, "live_dashboard.html")
-            with open(html_path, "rb") as f:
-                data = f.read()
+            with open(html_path, "r", encoding="utf-8") as f:
+                html = f.read()
+            boot = {
+                "env": detect_environment(),
+                "sim": build_sim_payload(qs),
+                "gpu": {"ok": True, "data": VERIFIED_QWEN_RESULT},
+                "ui": {
+                    "tab": qs.get("tab", ["sim"])[0],
+                    "view": qs.get("view", ["both"])[0],
+                    "step": qs.get("step", [None])[0],
+                    "select": qs.get("select", [None])[0],
+                },
+            }
+            inject = f"<script>window.__BOOT__ = {json.dumps(boot)};</script>\n</head>"
+            data = html.replace("</head>", inject, 1).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(data)))
@@ -268,33 +311,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return
 
         if parsed.path == "/api/simulate":
-            qs = parse_qs(parsed.query)
-            n = max(5, min(200, int(qs.get("n", ["50"])[0])))
-            cap = max(512, min(8192, int(qs.get("capacity", ["2048"])[0])))
-            bs = int(qs.get("block", ["4"])[0])
-            seed = int(qs.get("seed", ["42"])[0])
-            prefix_len = int(qs.get("prefix_len", ["32"])[0])
-
-            reqs = generate(n, seed)
-            trad = run_trace(reqs, TraditionalAllocator(cap))
-            paged = run_trace(reqs, PagedAllocator(cap, bs))
-
-            adv_recompute = simulate_with_swap(reqs, cap, bs, mode="recompute", prefix_len=0)
-            adv_swap = simulate_with_swap(reqs, cap, bs, mode="swap", prefix_len=0)
-            adv_prefix = simulate_with_swap(reqs, cap, bs, mode="swap", prefix_len=prefix_len)
-            for item in (adv_recompute, adv_swap, adv_prefix):
-                item.pop("history", None)
-
-            self._send_json({
-                "params": {"n": n, "capacity": cap, "block": bs, "seed": seed, "prefix_len": prefix_len},
-                "traditional": trad,
-                "paged": paged,
-                "advanced": {
-                    "recompute": adv_recompute,
-                    "swap": adv_swap,
-                    "swap_prefix": adv_prefix,
-                },
-            })
+            self._send_json(build_sim_payload(qs))
             return
 
         if parsed.path == "/api/gpu_demo":

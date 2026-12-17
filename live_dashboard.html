@@ -107,7 +107,7 @@
       font-weight: 500;
       color: var(--muted);
       cursor: pointer;
-      transition: color 0.15s ease, border-color 0.15s ease;
+      transition: color 0.12s ease;
     }
     .tab-btn:hover { color: var(--ink); }
     .tab-btn.active {
@@ -710,9 +710,7 @@ function setViewMode(mode, btn) {
   renderStep();
 }
 
-async function loadEnv() {
-  const res = await fetch("/api/env");
-  const env = await res.json();
+function applyEnv(env) {
   const dot = document.getElementById("envDot");
   const txt = document.getElementById("envText");
   if (env.cuda) {
@@ -724,6 +722,29 @@ async function loadEnv() {
     txt.textContent = `Laptop Replica (Python ${env.python})`;
     document.getElementById("gpuSubtitle").textContent = `${env.gpu_name} — displaying verified RTX 4500 Ada Qwen/Qwen3-8B measurements`;
   }
+}
+
+async function loadEnv() {
+  const res = await fetch("/api/env");
+  applyEnv(await res.json());
+}
+
+function applySim(data, initialUi) {
+  simData = data;
+  document.getElementById("scenario").value = String(data.params.n);
+  document.getElementById("capacity").value = String(data.params.capacity);
+  document.getElementById("blockSize").value = String(data.params.block);
+  document.getElementById("seed").value = String(data.params.seed);
+  document.getElementById("prefixLen").value = String(data.params.prefix_len);
+
+  const maxStep = Math.max(simData.traditional.steps, simData.paged.steps) - 1;
+  document.getElementById("stepSlider").max = maxStep;
+  const reqStep = initialUi && initialUi.step !== null ? Number(initialUi.step) : 60;
+  curStep = Math.max(0, Math.min(maxStep, reqStep));
+  document.getElementById("stepSlider").value = curStep;
+  selectedRid = (initialUi && initialUi.select !== null) ? String(initialUi.select) : null;
+  renderAdvTable();
+  renderStep();
 }
 
 async function loadSim() {
@@ -742,14 +763,7 @@ async function loadSim() {
   const prefix = document.getElementById("prefixLen").value;
 
   const res = await fetch(`/api/simulate?n=${n}&capacity=${cap}&block=${bs}&seed=${seed}&prefix_len=${prefix}`);
-  simData = await res.json();
-
-  const maxStep = Math.max(simData.traditional.steps, simData.paged.steps) - 1;
-  document.getElementById("stepSlider").max = maxStep;
-  curStep = Math.min(60, maxStep);
-  document.getElementById("stepSlider").value = curStep;
-  renderAdvTable();
-  renderStep();
+  applySim(await res.json(), null);
 }
 
 function decodeRle(rle, cap) {
@@ -1114,15 +1128,9 @@ function renderAdvTable() {
   `).join("");
 }
 
-async function runGpuDemo(mode) {
+function applyGpuPayload(payload) {
   const rawCard = document.getElementById("gpuRawCard");
   const rawLog = document.getElementById("gpuRawLog");
-  if (mode === "live_gpu") {
-    rawCard.style.display = "block";
-    rawLog.textContent = "Loading Qwen/Qwen3-8B onto RTX 4500 Ada GPU and running 3 concurrent requests...";
-  }
-  const res = await fetch(`/api/gpu_demo?mode=${mode}`);
-  const payload = await res.json();
   if (payload.raw_output) {
     rawCard.style.display = "block";
     rawLog.textContent = payload.raw_output;
@@ -1147,9 +1155,34 @@ async function runGpuDemo(mode) {
   }).join("");
 }
 
-loadEnv();
-loadSim();
-runGpuDemo("benchmark");
+async function runGpuDemo(mode) {
+  const rawCard = document.getElementById("gpuRawCard");
+  const rawLog = document.getElementById("gpuRawLog");
+  if (mode === "live_gpu") {
+    rawCard.style.display = "block";
+    rawLog.textContent = "Loading Qwen/Qwen3-8B onto RTX 4500 Ada GPU and running 3 concurrent requests...";
+  }
+  const res = await fetch(`/api/gpu_demo?mode=${mode}`);
+  applyGpuPayload(await res.json());
+}
+
+if (window.__BOOT__) {
+  applyEnv(window.__BOOT__.env);
+  applySim(window.__BOOT__.sim, window.__BOOT__.ui);
+  applyGpuPayload(window.__BOOT__.gpu);
+  if (window.__BOOT__.ui.view && window.__BOOT__.ui.view !== "both") {
+    const btn = document.querySelector(`.seg-btn[onclick*="'${window.__BOOT__.ui.view}'"]`);
+    if (btn) setViewMode(window.__BOOT__.ui.view, btn);
+  }
+  if (window.__BOOT__.ui.tab && window.__BOOT__.ui.tab !== "sim") {
+    const btn = document.querySelector(`.tab-btn[onclick*="'${window.__BOOT__.ui.tab}'"]`);
+    if (btn) switchTab(window.__BOOT__.ui.tab, btn);
+  }
+} else {
+  loadEnv();
+  loadSim();
+  runGpuDemo("benchmark");
+}
 </script>
 </body>
 </html>
