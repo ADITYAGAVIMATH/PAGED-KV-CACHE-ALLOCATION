@@ -52,8 +52,8 @@ Quick direct presets:
 2. **1:00–2:00 — Live Execution & Preemption:** Hit `Play` or `->` Step. Point out block flash animations in Paged Matrix and the event stream (`[Step 104] Admitted Req #21 ... Preempted Req #21 (pool full)`).
 3. **2:00–3:00 — Proof of Address Translation:** Click `Req #13` (`243 tokens across 61 blocks`), scrub `Token p=242`, read `tables[13][242 // 4] x 4 + (242 mod 4) = Blk 286 x 4 + 2 = Slot 1146`, and show the amber box in Paged Matrix.
 4. **3:00–4:00 — Block-Size Trade-off (`B=4` vs `B=256`):** Switch to `200` reqs and `Block = 256` to show Paged utilisation drop to `58.9%` (`842` wasted tail slots), then revert to `Block = 4` (`93.7%`).
-5. **4:00–5:00 — Prefix Sharing & CPU Swap:** Switch to Tab 2 (`Prefix Sharing & CPU Swap`), highlight `5,515 -> 0` recomputed tokens and wait latency dropping `1549.5 -> 363.3` steps with `2,112` reused prefix blocks.
-6. **5:00–6:00 — Real `Qwen/Qwen3-8B` GPU Proof:** Switch to Tab 3 (`GPU Validation`), highlight `154.69 MB -> 27.00 MB` (`82.5%` saved), `100% Exact Match`, and interleaved GPU block IDs (`Req 0: [0,1,2,3,13,16,19,22]`).
+5. **4:00–5:00 — Prefix Sharing & CPU Swap:** Switch to Tab 2 (`Prefix Sharing & CPU Swap`), use inline `Workload = 200` + `Prefix = 64` + `Refresh Table` to highlight `5,515 -> 0` recomputed tokens and wait latency dropping `1549.5 -> 363.3` steps with `2,112` reused prefix blocks.
+6. **5:00–6:00 — Live Streaming GPU & Multi-User Prompt Lab:** Switch to Tab 3 (`GPU Validation`), highlight `154.69 MB -> 27.00 MB` (`82.5%` saved) and `100% Exact Match`. Then use the **Multi-User Prompt & Resource Allocation Lab** directly below: set `N = 1` to stream a custom prompt token-by-token (expanding cleanly up to `Max Out = 512`), set `N = 5` to stream 5 concurrent user boxes simultaneously, or enter `N > 10` (e.g., `25` or `50`) to auto-generate workloads and scrub resource contention.
 
 ---
 

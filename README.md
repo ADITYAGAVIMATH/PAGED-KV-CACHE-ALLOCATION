@@ -17,7 +17,7 @@ An OS-inspired **Paged KV-Cache** simulator and GPU proof-of-concept comparing t
 | `performance.py` | Computes utilisation, internal/external fragmentation, wait times, and wasted MB. |
 | `advanced_cache.py` | `SharedPagedAllocator` (prefix sharing + Copy-on-Write) and `simulate_with_swap` (CPU RAM swap preemption). |
 | `experiments.py` | Generates CSV tables and PNG charts in `results/`. |
-| `dashboard_server.py` + `live_dashboard.html` | **Zero-dependency interactive live visualizer** (`http://127.0.0.1:8502`) with Allocation Simulator (Linear Rulers, 2D Matrices, Page Tables & Address Translator), Prefix Sharing & CPU Swap comparison, and Qwen3-8B GPU Validation. |
+| `dashboard_server.py` + `live_dashboard.html` | **Zero-dependency real-time streaming visualizer** (`http://127.0.0.1:8502`) with Allocation Simulator, Prefix Sharing & CPU Swap controls, and Multi-User Streaming Prompt & Auto-Workload Lab (`N=1..10` custom, `N>10` auto-generated). |
 | `DEMO_GUIDE.md` / `DEMO_WALKTHROUGH_AND_GUIDE.docx` (`.pdf`) | Complete project overview, 6-minute presentation script, 4 annotated UI screenshots (`results/demo_screenshots/`), and parameter-sensitivity manual. |
 | `app.py` | 3-tab Streamlit dashboard (Simulator, Prefix Sharing & CPU Swap, GPU LLM Status). |
 | `Paged_KV_Cache_Report.docx` / `.pdf` | Standard academic report covering Review 1 & Review 2 deliverables. |
@@ -26,7 +26,7 @@ An OS-inspired **Paged KV-Cache** simulator and GPU proof-of-concept comparing t
 | `gpu_llm_demo.py` | CUDA + GQA multi-request concurrent `Qwen/Qwen3-8B` demo comparing paged vs. contiguous VRAM. |
 | `chat_paged.py` | Interactive terminal Q&A powered by `Qwen/Qwen3-8B` and `GPUPagedKVPool`. |
 | `test_cache.py` | 10 baseline unit tests for traditional & paged allocators. |
-| `test_advanced.py` | 6 unit tests for prefix sharing, Copy-on-Write, CPU swap, GQA shapes, and dashboard payloads. |
+| `test_advanced.py` | 10 unit & integration tests for prefix sharing, Copy-on-Write, CPU swap, GQA shapes, dashboard traces, max_out scaling, and NDJSON streaming. |
 | `REPORT_AND_VIVA_GUIDE.md` | Complete project report outline, verified results, and viva Q&A notes. |
 
 ---
@@ -43,7 +43,7 @@ pip install -r requirements.txt
 ### Run Tests, Live Dashboard & Experiments
 ```bash
 python dashboard_server.py      # Launches live animated HTML5 visualizer (works everywhere, zero extra installs)
-pytest -v                       # Runs all 16 unit tests (baseline + advanced + dashboard)
+pytest -v                       # Runs all 20 unit tests (baseline + advanced + streaming/batch dashboard)
 python experiments.py           # Saves CSVs & PNG charts in results/
 streamlit run app.py            # Launches the interactive 3-tab Streamlit dashboard
 ```
