@@ -89,7 +89,10 @@ def test_dashboard_rle_roundtrip_and_trace():
     reqs = generate(10, seed=42)
     trace = run_trace(reqs, PagedAllocator(2048, 4))
     assert trace["summary"]["Completed"] == 10
+    assert trace["total_requests"] == 10
     assert len(trace["maps"]) == trace["steps"]
+    assert trace["frames"][-1]["completed"] == 10
+    assert any(f["narrator"] and f["active_reqs"] for f in trace["frames"])
     for step_rle in trace["maps"]:
         decoded_len = sum(step_rle[1::2])
         assert decoded_len == 2048
