@@ -146,3 +146,22 @@ def test_long_prompt_scales_with_max_out():
     assert r128["gen_len"] == 128
     assert r512["gen_len"] > 300
     assert len(r512["blocks"]) > len(r128["blocks"])
+
+
+def test_streaming_token_events_for_single_and_batch():
+    from dashboard_server import iter_batch_stream, iter_prompt_compare
+    single_evs = list(iter_prompt_compare(
+        "Explain OS paging.", max_out=128, block_size=8, allow_cuda=False, stream_delay_ms=0
+    ))
+    tok_evs = [e for e in single_evs if e["type"] == "token"]
+    assert len(tok_evs) == single_evs[-1]["result"]["gen_len"]
+    assert [e["result"]["gen_len"] for e in tok_evs] == list(range(1, len(tok_evs) + 1))
+    assert single_evs[-1]["type"] == "done"
+
+    batch_evs = list(iter_batch_stream(
+        prompts=["Q0 paging?", "Q1 KV?", "Q2 GQA?"], num_requests=3,
+        max_outs=[128, 256, 128], capacity=1024, block_size=8, allow_cuda=False, stream_delay_ms=0
+    ))
+    assert any(e["type"] == "init" for e in batch_evs)
+    assert any(e["type"] == "batch_token" for e in batch_evs)
+    assert batch_evs[-1]["type"] == "done"

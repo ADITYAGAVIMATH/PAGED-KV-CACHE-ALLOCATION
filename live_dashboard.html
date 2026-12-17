@@ -650,6 +650,16 @@
       border-radius: 6px;
       margin-top: 10px;
     }
+    @keyframes blinkCur { 0%, 49% { opacity: 1; } 50%, 100% { opacity: 0; } }
+    .stream-cur {
+      display: inline-block;
+      width: 7px;
+      height: 14px;
+      background: var(--paged);
+      vertical-align: -2px;
+      margin-left: 2px;
+      animation: blinkCur 0.8s steps(1) infinite;
+    }
   </style>
 </head>
 <body>
@@ -1844,6 +1854,82 @@ function renderBatchCompare() {
   }
 }
 
+let activeStreamCtrl = null;
+
+async function streamNdjson(url, payload, onEvent) {
+  if (activeStreamCtrl) activeStreamCtrl.abort();
+  activeStreamCtrl = new AbortController();
+  const res = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+    signal: activeStreamCtrl.signal,
+  });
+  const reader = res.body.getReader();
+  const dec = new TextDecoder();
+  let buf = "";
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buf += dec.decode(value, { stream: true });
+    let idx;
+    while ((idx = buf.indexOf("\n")) !== -1) {
+      const line = buf.slice(0, idx).trim();
+      buf = buf.slice(idx + 1);
+      if (line) onEvent(JSON.parse(line));
+    }
+  }
+  const tail = buf.trim();
+  if (tail) onEvent(JSON.parse(tail));
+}
+
+function drawLivePoolStream(rows, cap, bs) {
+  // Lightweight live snapshot on batchPagedRuler & batchTradRuler during token-by-token streaming
+  const pCells = [];
+  for (const r of rows) {
+    const totalNeeded = r.prompt_len + r.gen_len;
+    let rem = totalNeeded;
+    for (const blk of r.blocks) {
+      const fill = Math.min(bs, Math.max(0, rem));
+      const start = blk * bs;
+      while (pCells.length < start + bs) pCells.push(0);
+      for (let i = 0; i < fill; i++) pCells[start + i] = r.rid + 2;
+      for (let i = fill; i < bs; i++) pCells[start + i] = 1;
+      rem -= fill;
+    }
+  }
+  const makeRle = (lenCap, painter) => {
+    const out = [];
+    const arr = new Int32Array(lenCap);
+    painter(arr);
+    let cur = arr[0], cnt = 1;
+    for (let i = 1; i < lenCap; i++) {
+      if (arr[i] === cur) cnt++;
+      else { out.push(cur, cnt); cur = arr[i]; cnt = 1; }
+    }
+    out.push(cur, cnt);
+    return out;
+  };
+  const tRle = makeRle(cap, (arr) => {
+    let pos = 0;
+    for (const r of rows) {
+      const need = r.prompt_len + r.max_out;
+      if (pos + need <= cap) {
+        const used = Math.min(need, r.prompt_len + r.gen_len);
+        arr.fill(r.rid + 2, pos, pos + used);
+        arr.fill(1, pos + used, pos + need);
+        pos += need;
+      }
+    }
+  });
+  const pRle = makeRle(cap, (arr) => {
+    const limit = Math.min(cap, pCells.length);
+    for (let i = 0; i < limit; i++) arr[i] = pCells[i];
+  });
+  drawRuler(document.getElementById("batchTradRuler"), tRle, cap, bs, false);
+  drawRuler(document.getElementById("batchPagedRuler"), pRle, cap, bs, true);
+}
+
 async function runBatchOrSingle() {
   saveCurrentPromptInputs();
   stopBatchPlay();
@@ -1860,23 +1946,78 @@ async function runBatchOrSingle() {
   const block_size = Number(document.getElementById("batchBlock").value);
   const btn = document.getElementById("batchRunBtn");
   btn.disabled = true;
-  btn.textContent = "Running...";
+  btn.textContent = "Streaming...";
   document.getElementById("singleCompareSection").style.display = "none";
   document.getElementById("batchCompareSection").style.display = "block";
   document.getElementById("batchModeLabel").textContent = n > 10
     ? `Auto-generating ${n} prompts & simulating Traditional vs. Paged resource contention...`
-    : `Executing ${n} concurrent prompts (Traditional vs. Paged KV)...`;
+    : `Connecting live stream for ${n} concurrent prompts...`;
 
+  let liveRows = null;
+  let liveCapMb = 144.0;
   try {
     const prompts = savedUserPrompts.slice(0, n);
     const max_outs = savedUserMaxOuts.slice(0, n);
-    const res = await fetch("/api/batch_compare", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ prompts, max_outs, num_requests: n, capacity: cap, block_size, seed: 42 }),
+    await streamNdjson("/api/batch_stream", { prompts, max_outs, num_requests: n, capacity: cap, block_size, seed: 42 }, (ev) => {
+      if (ev.type === "status") {
+        document.getElementById("batchModeLabel").textContent = ev.message;
+      } else if (ev.type === "init") {
+        liveRows = ev.requests;
+        liveCapMb = ev.capacity_mb;
+        document.getElementById("batchModeLabel").textContent = ev.mode_label;
+        document.getElementById("batchSubStat").textContent = `Live streaming · Pool ${ev.params.capacity} tok (${ev.capacity_mb} MB) · B=${ev.params.block}`;
+        document.getElementById("bcCount").textContent = `0 / ${ev.params.n}`;
+        document.getElementById("bcPeakRun").textContent = `${ev.params.n} streaming`;
+        const initTrad = liveRows.reduce((s, r) => s + r.trad_mb, 0);
+        const initPaged = liveRows.reduce((s, r) => s + r.paged_mb, 0);
+        document.getElementById("bcTradMb").textContent = `${initTrad.toFixed(1)} MB`;
+        document.getElementById("bcPagedMb").textContent = `${initPaged.toFixed(1)} MB`;
+        document.getElementById("bcSteps").textContent = `streaming...`;
+        document.getElementById("batchResultsTitle").textContent = `Live Multi-User Stream (${ev.params.n} Concurrent Requests)`;
+        document.getElementById("batchResultsContainer").innerHTML = `<div class="user-res-grid">` + liveRows.map((r, idx) => {
+          const col = PALETTE[idx % PALETTE.length];
+          const chips = r.blocks.map(b => `<span class="blk-chip" style="background:${col}">Blk ${b}</span>`).join("");
+          return `
+            <div class="user-res-card">
+              <div style="display:flex;justify-content:space-between;align-items:baseline;margin-bottom:4px">
+                <b style="color:${col}">User #${r.rid}</b>
+                <span id="uStat_${r.rid}" style="font-family:var(--mono);font-size:0.75rem;color:var(--paged)">${r.paged_mb.toFixed(2)} vs ${r.trad_mb.toFixed(2)} MB (${r.saved_pct}%)</span>
+              </div>
+              <div style="font-size:0.8rem;color:var(--muted);margin-bottom:5px"><b>Prompt (${r.prompt_len} tok):</b> ${escHtml(r.prompt)}</div>
+              <div style="font-size:0.83rem;color:var(--ink);margin-bottom:7px;line-height:1.45"><b>Output (<span id="uGen_${r.rid}">0</span> tok):</b> <span id="uOut_${r.rid}"></span><span id="uCur_${r.rid}" class="stream-cur"></span></div>
+              <div id="uBlks_${r.rid}">${chips}</div>
+            </div>`;
+        }).join("") + `</div>`;
+        drawLivePoolStream(liveRows, cap, block_size);
+      } else if (ev.type === "batch_token" && liveRows) {
+        liveRows[ev.rid] = ev.row;
+        const r = ev.row;
+        const col = PALETTE[ev.rid % PALETTE.length];
+        const outEl = document.getElementById(`uOut_${r.rid}`);
+        const genEl = document.getElementById(`uGen_${r.rid}`);
+        const statEl = document.getElementById(`uStat_${r.rid}`);
+        const blksEl = document.getElementById(`uBlks_${r.rid}`);
+        if (outEl) outEl.textContent = r.output;
+        if (genEl) genEl.textContent = String(r.gen_len);
+        if (statEl) statEl.textContent = `${r.paged_mb.toFixed(2)} vs ${r.trad_mb.toFixed(2)} MB (${r.saved_pct}%)`;
+        if (blksEl) blksEl.innerHTML = r.blocks.map(b => `<span class="blk-chip" style="background:${col}">Blk ${b}</span>`).join("");
+        document.getElementById("bcTradMb").textContent = `${ev.total_trad_mb.toFixed(1)} MB`;
+        document.getElementById("bcPagedMb").textContent = `${ev.total_paged_mb.toFixed(1)} MB (${ev.saved_pct}%)`;
+        const usedTot = liveRows.reduce((s, row) => s + row.prompt_len + row.gen_len, 0);
+        const allocTot = liveRows.reduce((s, row) => s + row.paged_tokens, 0);
+        document.getElementById("bpUtil").textContent = `${(100 * Math.min(cap, usedTot) / cap).toFixed(1)}%`;
+        document.getElementById("bpWaste").textContent = String(Math.max(0, allocTot - usedTot));
+        document.getElementById("bpRun").textContent = `${liveRows.length} / 0`;
+        drawLivePoolStream(liveRows, cap, block_size);
+      } else if (ev.type === "done") {
+        batchCompareData = ev.result;
+        renderBatchCompare();
+      }
     });
-    batchCompareData = await res.json();
-    renderBatchCompare();
+  } catch (err) {
+    if (err.name !== "AbortError") {
+      document.getElementById("batchModeLabel").textContent = `Stream error: ${err}`;
+    }
   } finally {
     btn.disabled = false;
     rebuildBatchInputs();
@@ -1953,7 +2094,7 @@ function drawPromptCompareRuler(d) {
     `${d.paged_mb.toFixed(2)} MB used (${d.saved_pct}% saved)`, d.paged_allocated_tokens, true);
 }
 
-function renderPromptCompare() {
+function renderPromptCompare(isStreaming = false) {
   const d = promptCompareData;
   if (!d) return;
 
@@ -1963,7 +2104,9 @@ function renderPromptCompare() {
   document.getElementById("promptModeBadge").textContent = d.mode_label;
   document.getElementById("promptParityBadge").textContent =
     `${d.exact_match ? "100% Exact Match (Traditional == Paged)" : "Mismatch"} · Trad ${d.trad_ms} ms / Paged ${d.paged_ms} ms`;
-  document.getElementById("promptOutText").textContent = d.output_text || "(empty generation)";
+
+  const outEl = document.getElementById("promptOutText");
+  outEl.innerHTML = escHtml(d.output_text || "") + (isStreaming ? '<span class="stream-cur"></span>' : (d.output_text ? "" : "(generating...)"));
 
   document.getElementById("pcUsed").textContent = `${d.prompt_len} + ${d.gen_len} = ${d.used_tokens} tok`;
   document.getElementById("pcTrad").textContent = `${d.trad_mb.toFixed(2)} MB (${d.trad_reserved_tokens} tok)`;
@@ -2024,19 +2167,31 @@ async function runPromptCompare() {
   const block_size = Number(document.getElementById("batchBlock").value);
   const btn = document.getElementById("batchRunBtn");
   btn.disabled = true;
-  btn.textContent = "Running...";
+  btn.textContent = "Streaming...";
   document.getElementById("batchCompareSection").style.display = "none";
   document.getElementById("singleCompareSection").style.display = "block";
-  document.getElementById("promptModeBadge").textContent = "Executing Traditional vs. Paged KV generation...";
+  document.getElementById("promptModeBadge").textContent = "Connecting live stream...";
+  document.getElementById("promptParityBadge").textContent = "";
+  document.getElementById("promptOutText").innerHTML = '<span class="stream-cur"></span>';
+
   try {
-    const res = await fetch("/api/prompt_compare", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ prompt, max_out, block_size, max_new: max_out }),
+    await streamNdjson("/api/prompt_stream", { prompt, max_out, block_size, max_new: max_out }, (ev) => {
+      if (ev.type === "status") {
+        document.getElementById("promptModeBadge").textContent = ev.message;
+      } else if (ev.type === "init" || ev.type === "token") {
+        promptCompareData = ev.result;
+        selectedPromptToken = Math.max(0, promptCompareData.used_tokens - 1);
+        renderPromptCompare(true);
+      } else if (ev.type === "done") {
+        promptCompareData = ev.result;
+        selectedPromptToken = Math.max(0, promptCompareData.used_tokens - 1);
+        renderPromptCompare(false);
+      }
     });
-    promptCompareData = await res.json();
-    selectedPromptToken = Math.max(0, promptCompareData.used_tokens - 1);
-    renderPromptCompare();
+  } catch (err) {
+    if (err.name !== "AbortError") {
+      document.getElementById("promptModeBadge").textContent = `Stream error: ${err}`;
+    }
   } finally {
     btn.disabled = false;
     rebuildBatchInputs();

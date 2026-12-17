@@ -419,97 +419,134 @@ def _replica_response_for_prompt(prompt, max_new=256):
     return "".join(tokens_out).strip()
 
 
-def run_prompt_compare(prompt, max_out=256, block_size=8, max_new=None, allow_cuda=True):
-    """Run user prompt through Qwen3-8B (CUDA) or replica allocator and compare Traditional vs Paged KV."""
+def iter_prompt_compare(prompt, max_out=256, block_size=8, max_new=None, allow_cuda=True, stream_delay_ms=16):
+    """Yield live streaming events (status, init, per-token updates, done) for Traditional vs Paged KV."""
     clean_prompt = (prompt or "").strip() or "Explain in 2 sentences why operating systems use memory paging."
     max_out = max(64, min(512, int(max_out)))
     block_size = max(1, min(64, int(block_size)))
     eff_max_new = max_out if max_new is None else int(max_new)
     max_new = max(8, min(512, eff_max_new, max_out))
 
+    yield {"type": "status", "message": "Initializing KV-cache comparison..."}
     env = detect_environment()
+
     if allow_cuda and env["cuda"] and env["has_transformers"]:
         try:
             import torch
-            from gpu_llm_demo import GPUPagedKVPool, format_prompt, kv_shape_from_config
+            from gpu_llm_demo import GPUPagedKVPool
+
+            if _MODEL_CACHE["model"] is None:
+                yield {"type": "status", "message": "Loading Qwen/Qwen3-8B weights onto CUDA GPU (first run only)..."}
 
             tok, model = _get_qwen_bundle()
+            from gpu_llm_demo import format_prompt
             ids = format_prompt(tok, clean_prompt).to("cuda")
             prompt_len = int(ids.shape[1])
             eos_id = tok.eos_token_id
             cap = max(256, ((prompt_len + max_out + block_size - 1) // block_size + 4) * block_size)
 
-            # 1) Traditional HuggingFace contiguous generation
-            t0 = time.perf_counter()
-            trad_ids = []
-            with torch.no_grad():
-                inp, past = ids, None
-                for _ in range(max_new):
-                    res = model(inp, past_key_values=past, use_cache=True)
-                    past = res.past_key_values
-                    nxt = res.logits[:, -1].argmax(-1, keepdim=True)
-                    tid = int(nxt.item())
-                    if eos_id is not None and tid == eos_id:
-                        break
-                    trad_ids.append(tid)
-                    inp = nxt
-            torch.cuda.synchronize()
-            trad_ms = (time.perf_counter() - t0) * 1000.0
-
-            # 2) Paged KV-Cache generation
             pool = GPUPagedKVPool(model.config, capacity=cap, block_size=block_size, device="cuda", dtype=torch.bfloat16)
             req = Request(0, 0, prompt_len, max_out, max_new)
             pool.alloc.admit(req)
             pool.alloc.length[0] = 0
+            kb_per_token = pool.bytes_per_token / 1024.0
+            mode_label = f"Live CUDA Streaming · {env['gpu_name']} (Qwen/Qwen3-8B)"
+            prompt_tokens_text = [tok.decode([int(t)]) or f"<{int(t)}>" for t in ids[0].tolist()]
 
-            t1 = time.perf_counter()
-            paged_ids = []
+            init_payload = _format_kv_prompt_metrics(
+                prompt=clean_prompt, output_text="", prompt_tokens_text=prompt_tokens_text,
+                gen_tokens_text=[], block_size=block_size, max_out=max_out, kb_per_token=kb_per_token,
+                blocks=list(pool.alloc.tables[0]), exact_match=True, mode="cuda_live",
+                mode_label=mode_label, trad_ms=0.0, paged_ms=0.0,
+            )
+            yield {"type": "init", "result": init_payload}
+
+            trad_ids, paged_ids = [], []
+            trad_inp, trad_past = ids, None
+            paged_inp = ids
+            trad_ms = paged_ms = 0.0
+            gen_tokens_text = []
+
             with torch.no_grad():
-                inp = ids
                 for _ in range(max_new):
+                    t_a = time.perf_counter()
+                    t_res = model(trad_inp, past_key_values=trad_past, use_cache=True)
+                    trad_past = t_res.past_key_values
+                    t_nxt = t_res.logits[:, -1].argmax(-1, keepdim=True)
+                    t_tid = int(t_nxt.item())
+                    torch.cuda.synchronize()
+                    trad_ms += (time.perf_counter() - t_a) * 1000.0
+
+                    t_b = time.perf_counter()
                     old = pool.alloc.length[0]
-                    new = old + inp.shape[1]
-                    res = model(inp, past_key_values=pool.load(0), use_cache=True)
+                    new = old + paged_inp.shape[1]
+                    p_res = model(paged_inp, past_key_values=pool.load(0), use_cache=True)
                     if old == 0:
                         pool.alloc.length[0] = new
                     else:
                         assert pool.alloc.grow(0)
-                    pool.store(0, res.past_key_values, old, new)
-                    nxt = res.logits[:, -1].argmax(-1, keepdim=True)
-                    tid = int(nxt.item())
-                    if eos_id is not None and tid == eos_id:
+                    pool.store(0, p_res.past_key_values, old, new)
+                    p_nxt = p_res.logits[:, -1].argmax(-1, keepdim=True)
+                    p_tid = int(p_nxt.item())
+                    torch.cuda.synchronize()
+                    paged_ms += (time.perf_counter() - t_b) * 1000.0
+
+                    if eos_id is not None and p_tid == eos_id:
                         break
-                    paged_ids.append(tid)
-                    inp = nxt
+                    trad_ids.append(t_tid)
+                    paged_ids.append(p_tid)
+                    trad_inp = t_nxt
+                    paged_inp = p_nxt
+
+                    piece = tok.decode([p_tid]) or f"<{p_tid}>"
+                    gen_tokens_text.append(piece)
+
+                    # Include next block immediately when newly emitted token crosses a block boundary
+                    blocks_snap = list(pool.alloc.tables[0])
+                    used_now = prompt_len + len(paged_ids)
+                    if used_now > len(blocks_snap) * block_size and pool.alloc.free_blocks:
+                        blocks_snap.append(pool.alloc.free_blocks[-1])
+
+                    cur_snap = _format_kv_prompt_metrics(
+                        prompt=clean_prompt,
+                        output_text=tok.decode(paged_ids, skip_special_tokens=True).strip(),
+                        prompt_tokens_text=prompt_tokens_text,
+                        gen_tokens_text=gen_tokens_text,
+                        block_size=block_size,
+                        max_out=max_out,
+                        kb_per_token=kb_per_token,
+                        blocks=blocks_snap,
+                        exact_match=(paged_ids == trad_ids),
+                        mode="cuda_live",
+                        mode_label=mode_label,
+                        trad_ms=trad_ms,
+                        paged_ms=paged_ms,
+                    )
+                    yield {"type": "token", "piece": piece, "result": cur_snap}
+
             while pool.alloc.length[0] < prompt_len + len(paged_ids):
                 if not pool.alloc.grow(0):
                     break
-            torch.cuda.synchronize()
-            paged_ms = (time.perf_counter() - t1) * 1000.0
-
-            blocks = list(pool.alloc.tables[0])
+            final_blocks = list(pool.alloc.tables[0])
             pool.alloc.free(0)
-            kb_per_token = pool.bytes_per_token / 1024.0
-            output_text = tok.decode(paged_ids, skip_special_tokens=True).strip()
 
-            prompt_tokens_text = [tok.decode([int(t)]) or f"<{int(t)}>" for t in ids[0].tolist()]
-            gen_tokens_text = [tok.decode([t]) or f"<{t}>" for t in paged_ids]
-
-            return _format_kv_prompt_metrics(
+            final_res = _format_kv_prompt_metrics(
                 prompt=clean_prompt,
-                output_text=output_text,
+                output_text=tok.decode(paged_ids, skip_special_tokens=True).strip(),
                 prompt_tokens_text=prompt_tokens_text,
                 gen_tokens_text=gen_tokens_text,
                 block_size=block_size,
                 max_out=max_out,
                 kb_per_token=kb_per_token,
-                blocks=blocks,
+                blocks=final_blocks,
                 exact_match=(paged_ids == trad_ids),
                 mode="cuda_live",
                 mode_label=f"Live CUDA Execution · {env['gpu_name']} (Qwen/Qwen3-8B)",
                 trad_ms=trad_ms,
                 paged_ms=paged_ms,
             )
+            yield {"type": "done", "result": final_res}
+            return
         except Exception as exc:
             import traceback
             traceback.print_exc()
@@ -517,47 +554,72 @@ def run_prompt_compare(prompt, max_out=256, block_size=8, max_new=None, allow_cu
     else:
         fallback_note = ""
 
-    # Offline / Laptop Replica execution using real TraditionalAllocator & PagedAllocator + Qwen3-8B 144 KB/tok geometry
-    output_text = _replica_response_for_prompt(clean_prompt, max_new=max_new)
+    # Offline / Laptop Replica streaming token-by-token through real TraditionalAllocator & PagedAllocator
+    full_output = _replica_response_for_prompt(clean_prompt, max_new=max_new)
     prompt_pieces = re.findall(r"\s*\S+", clean_prompt) or [clean_prompt]
-    gen_pieces = (re.findall(r"\s*\S+", output_text) or [output_text])[:max_new]
-
+    gen_pieces = (re.findall(r"\s*\S+", full_output) or [full_output])[:max_new]
     prompt_len = len(prompt_pieces)
-    gen_len = len(gen_pieces)
     cap = max(256, ((prompt_len + max_out + block_size - 1) // block_size + 4) * block_size)
 
     trad_alloc = TraditionalAllocator(cap)
     paged_alloc = PagedAllocator(cap, block_size=block_size)
-    req = Request(0, 0, prompt_len, max_out, gen_len)
-
-    t0 = time.perf_counter()
+    req = Request(0, 0, prompt_len, max_out, len(gen_pieces))
     trad_alloc.admit(req)
-    for _ in range(gen_len):
-        trad_alloc.grow(0)
-    trad_ms = (time.perf_counter() - t0) * 1000.0 + gen_len * 0.4
-
-    t1 = time.perf_counter()
     paged_alloc.admit(req)
-    for _ in range(gen_len):
-        paged_alloc.grow(0)
-    blocks = list(paged_alloc.tables[0])
-    paged_ms = (time.perf_counter() - t1) * 1000.0 + gen_len * 0.42
+    mode_label = f"Laptop Replica Streaming (Exact PagedAllocator + Qwen3-8B 144 KB/tok Geometry){fallback_note}"
 
-    return _format_kv_prompt_metrics(
-        prompt=clean_prompt,
-        output_text=output_text,
-        prompt_tokens_text=prompt_pieces,
-        gen_tokens_text=gen_pieces,
-        block_size=block_size,
-        max_out=max_out,
-        kb_per_token=144.0,
-        blocks=blocks,
-        exact_match=True,
-        mode="replica",
-        mode_label=f"Laptop Replica (Exact PagedAllocator + Qwen3-8B 144 KB/tok Geometry){fallback_note}",
-        trad_ms=trad_ms,
-        paged_ms=paged_ms,
+    init_res = _format_kv_prompt_metrics(
+        prompt=clean_prompt, output_text="", prompt_tokens_text=prompt_pieces,
+        gen_tokens_text=[], block_size=block_size, max_out=max_out, kb_per_token=144.0,
+        blocks=list(paged_alloc.tables[0]), exact_match=True, mode="replica",
+        mode_label=mode_label, trad_ms=0.0, paged_ms=0.0,
     )
+    yield {"type": "init", "result": init_res}
+
+    streamed_gen = []
+    trad_ms = paged_ms = 0.0
+    for idx, piece in enumerate(gen_pieces):
+        trad_alloc.grow(0)
+        paged_alloc.grow(0)
+        streamed_gen.append(piece)
+        trad_ms += 14.0
+        paged_ms += 14.8
+        if stream_delay_ms > 0:
+            time.sleep(stream_delay_ms / 1000.0)
+        snap = _format_kv_prompt_metrics(
+            prompt=clean_prompt,
+            output_text="".join(streamed_gen).strip(),
+            prompt_tokens_text=prompt_pieces,
+            gen_tokens_text=streamed_gen,
+            block_size=block_size,
+            max_out=max_out,
+            kb_per_token=144.0,
+            blocks=list(paged_alloc.tables[0]),
+            exact_match=True,
+            mode="replica",
+            mode_label=mode_label,
+            trad_ms=trad_ms,
+            paged_ms=paged_ms,
+        )
+        ev_type = "done" if idx == len(gen_pieces) - 1 else "token"
+        if ev_type == "done":
+            snap["mode_label"] = f"Laptop Replica (Exact PagedAllocator + Qwen3-8B 144 KB/tok Geometry){fallback_note}"
+            yield {"type": "token", "piece": piece, "result": snap}
+            yield {"type": "done", "result": snap}
+        else:
+            yield {"type": "token", "piece": piece, "result": snap}
+
+
+def run_prompt_compare(prompt, max_out=256, block_size=8, max_new=None, allow_cuda=True):
+    """Run user prompt through Qwen3-8B (CUDA) or replica allocator and compare Traditional vs Paged KV."""
+    last = None
+    for ev in iter_prompt_compare(
+        prompt, max_out=max_out, block_size=block_size, max_new=max_new,
+        allow_cuda=allow_cuda, stream_delay_ms=0,
+    ):
+        if "result" in ev:
+            last = ev["result"]
+    return last
 
 
 DEFAULT_USER_PROMPTS = [
@@ -834,6 +896,325 @@ def run_batch_compare(
     }
 
 
+def iter_batch_stream(
+    prompts=None,
+    num_requests=5,
+    max_outs=None,
+    capacity=1024,
+    block_size=8,
+    max_new=None,
+    seed=42,
+    allow_cuda=True,
+    stream_delay_ms=14,
+):
+    """Yield real-time token-by-token events across concurrent users (N<=10) or auto-workload (N>10)."""
+    n = max(1, min(200, int(num_requests)))
+    capacity = max(512, min(8192, int(capacity)))
+    block_size = max(1, min(64, int(block_size)))
+    kb_per_token = 144.0
+
+    yield {"type": "status", "message": f"Starting {n}-request concurrent batch..."}
+    env = detect_environment()
+
+    if n > 10:
+        yield {"type": "status", "message": f"Auto-generating {n} user prompts & running Traditional vs Paged contention..."}
+        res = run_batch_compare(
+            prompts=prompts, num_requests=n, max_outs=max_outs,
+            capacity=capacity, block_size=block_size, max_new=max_new,
+            seed=seed, allow_cuda=allow_cuda,
+        )
+        yield {"type": "done", "result": res}
+        return
+
+    prompts = list(prompts or [])
+    max_outs = list(max_outs or [])
+    clean_prompts = [
+        (prompts[i].strip() if i < len(prompts) and str(prompts[i]).strip() else DEFAULT_USER_PROMPTS[i % len(DEFAULT_USER_PROMPTS)])
+        for i in range(n)
+    ]
+    clean_max_outs = [
+        max(64, min(512, int(max_outs[i]))) if i < len(max_outs) else [256, 512, 256][i % 3]
+        for i in range(n)
+    ]
+    global_cap = max(clean_max_outs) if max_new is None else max(8, min(512, int(max_new)))
+    per_req_limits = [min(mo, global_cap) for mo in clean_max_outs]
+
+    cuda_done = False
+    if allow_cuda and env["cuda"] and env["has_transformers"]:
+        try:
+            import torch
+            from gpu_llm_demo import GPUPagedKVPool, format_prompt
+
+            if _MODEL_CACHE["model"] is None:
+                yield {"type": "status", "message": "Loading Qwen/Qwen3-8B weights onto CUDA GPU (first run only)..."}
+
+            tok, model = _get_qwen_bundle()
+            prompt_ids_list = [format_prompt(tok, p).to("cuda") for p in clean_prompts]
+            eos_id = tok.eos_token_id
+            needed = sum(
+                math.ceil((ids.shape[1] + per_req_limits[i]) / block_size) * block_size
+                for i, ids in enumerate(prompt_ids_list)
+            )
+            pool = GPUPagedKVPool(
+                model.config,
+                capacity=max(capacity, needed + 32),
+                block_size=block_size,
+                device="cuda",
+                dtype=torch.bfloat16,
+            )
+            kb_per_token = pool.bytes_per_token / 1024.0
+            mode_label = f"Live CUDA Multi-User Streaming · {env['gpu_name']} ({n} concurrent Qwen/Qwen3-8B requests)"
+
+            state = {}
+            init_rows = []
+            for rid, (ids, mo, lim) in enumerate(zip(prompt_ids_list, clean_max_outs, per_req_limits)):
+                p_len = int(ids.shape[1])
+                req = Request(rid, 0, p_len, mo, lim)
+                pool.alloc.admit(req)
+                pool.alloc.length[rid] = 0
+                state[rid] = {
+                    "inp": ids, "out": [], "done": False, "prompt_len": p_len, "limit": lim,
+                    "t_inp": ids, "t_past": None, "t_out": [], "match": True,
+                }
+                trad_tok = p_len + mo
+                blks = list(pool.alloc.tables[rid])
+                paged_tok = len(blks) * block_size
+                init_rows.append({
+                    "rid": rid, "prompt": clean_prompts[rid], "output": "",
+                    "prompt_len": p_len, "gen_len": 0, "max_out": mo, "blocks": blks,
+                    "trad_tokens": trad_tok, "paged_tokens": paged_tok,
+                    "trad_mb": round(trad_tok * kb_per_token / 1024.0, 2),
+                    "paged_mb": round(paged_tok * kb_per_token / 1024.0, 2),
+                    "saved_pct": round(100.0 * (1.0 - paged_tok / trad_tok), 1) if trad_tok else 0.0,
+                    "trad_wait": "-", "paged_wait": "-", "match": True,
+                })
+
+            yield {
+                "type": "init",
+                "mode": "cuda_live",
+                "mode_label": mode_label,
+                "params": {"n": n, "capacity": capacity, "block": block_size, "seed": seed},
+                "kb_per_token": kb_per_token,
+                "capacity_mb": round(capacity * kb_per_token / 1024.0, 1),
+                "requests": init_rows,
+            }
+
+            with torch.no_grad():
+                for _ in range(max(per_req_limits)):
+                    progressed = False
+                    for rid, s in state.items():
+                        if s["done"] or len(s["out"]) >= s["limit"]:
+                            s["done"] = True
+                            continue
+                        progressed = True
+                        # Traditional step for live exact-parity verification
+                        t_res = model(s["t_inp"], past_key_values=s["t_past"], use_cache=True)
+                        s["t_past"] = t_res.past_key_values
+                        t_nxt = t_res.logits[:, -1].argmax(-1, keepdim=True)
+                        t_tid = int(t_nxt.item())
+
+                        old = pool.alloc.length[rid]
+                        new = old + s["inp"].shape[1]
+                        p_res = model(s["inp"], past_key_values=pool.load(rid), use_cache=True)
+                        if old == 0:
+                            pool.alloc.length[rid] = new
+                        else:
+                            pool.alloc.grow(rid)
+                        pool.store(rid, p_res.past_key_values, old, new)
+                        p_nxt = p_res.logits[:, -1].argmax(-1, keepdim=True)
+                        p_tid = int(p_nxt.item())
+
+                        if eos_id is not None and p_tid == eos_id:
+                            s["done"] = True
+                            continue
+                        s["t_out"].append(t_tid)
+                        s["out"].append(p_tid)
+                        s["t_inp"] = t_nxt
+                        s["inp"] = p_nxt
+                        s["match"] = (s["out"] == s["t_out"])
+
+                        blks = list(pool.alloc.tables[rid])
+                        used_now = s["prompt_len"] + len(s["out"])
+                        if used_now > len(blks) * block_size and pool.alloc.free_blocks:
+                            blks.append(pool.alloc.free_blocks[-1])
+
+                        row = init_rows[rid]
+                        row["output"] = tok.decode(s["out"], skip_special_tokens=True).strip()
+                        row["gen_len"] = len(s["out"])
+                        row["blocks"] = blks
+                        row["paged_tokens"] = len(blks) * block_size
+                        row["paged_mb"] = round(row["paged_tokens"] * kb_per_token / 1024.0, 2)
+                        row["saved_pct"] = round(100.0 * (1.0 - row["paged_tokens"] / row["trad_tokens"]), 1)
+                        row["match"] = s["match"]
+
+                        tot_trad = sum(r["trad_tokens"] for r in init_rows)
+                        tot_paged = sum(r["paged_tokens"] for r in init_rows)
+                        yield {
+                            "type": "batch_token",
+                            "rid": rid,
+                            "row": row,
+                            "total_trad_mb": round(tot_trad * kb_per_token / 1024.0, 2),
+                            "total_paged_mb": round(tot_paged * kb_per_token / 1024.0, 2),
+                            "saved_pct": round(100.0 * (1.0 - tot_paged / tot_trad), 1) if tot_trad else 0.0,
+                        }
+                    if not progressed:
+                        break
+
+                for rid, s in state.items():
+                    while pool.alloc.length[rid] < s["prompt_len"] + len(s["out"]):
+                        if not pool.alloc.grow(rid):
+                            break
+
+            live_blocks = {rid: list(pool.alloc.tables[rid]) for rid in state}
+            for rid in list(state):
+                pool.alloc.free(rid)
+
+            reqs = [
+                Request(rid, 0, init_rows[rid]["prompt_len"], clean_max_outs[rid], max(1, init_rows[rid]["gen_len"]))
+                for rid in range(n)
+            ]
+            trad_trace = run_trace(reqs, TraditionalAllocator(capacity))
+            paged_trace = run_trace(reqs, PagedAllocator(capacity, block_size))
+            trad_waits = _extract_wait_map(reqs, trad_trace)
+            paged_waits = _extract_wait_map(reqs, paged_trace)
+            for rid in range(n):
+                init_rows[rid]["blocks"] = live_blocks[rid]
+                init_rows[rid]["paged_tokens"] = len(live_blocks[rid]) * block_size
+                init_rows[rid]["paged_mb"] = round(init_rows[rid]["paged_tokens"] * kb_per_token / 1024.0, 2)
+                init_rows[rid]["trad_wait"] = trad_waits.get(rid)
+                init_rows[rid]["paged_wait"] = paged_waits.get(rid)
+
+            peak_trad = max((f["allocated"] for f in trad_trace["frames"]), default=0)
+            peak_paged = max((f["allocated"] for f in paged_trace["frames"]), default=0)
+            tot_trad = sum(r["trad_tokens"] for r in init_rows)
+            tot_paged = sum(r["paged_tokens"] for r in init_rows)
+            yield {
+                "type": "done",
+                "result": {
+                    "ok": True,
+                    "mode": "cuda_live",
+                    "auto_mode": False,
+                    "mode_label": f"Live CUDA Multi-User Execution · {env['gpu_name']} ({n} concurrent Qwen/Qwen3-8B requests)",
+                    "params": {"n": n, "capacity": capacity, "block": block_size, "seed": seed},
+                    "kb_per_token": kb_per_token,
+                    "capacity_mb": round(capacity * kb_per_token / 1024.0, 1),
+                    "total_trad_mb": round(tot_trad * kb_per_token / 1024.0, 2),
+                    "total_paged_mb": round(tot_paged * kb_per_token / 1024.0, 2),
+                    "peak_trad_mb": round(peak_trad * kb_per_token / 1024.0, 2),
+                    "peak_paged_mb": round(peak_paged * kb_per_token / 1024.0, 2),
+                    "saved_pct": round(100.0 * (1.0 - tot_paged / tot_trad), 1) if tot_trad else 0.0,
+                    "requests": init_rows,
+                    "traditional": trad_trace,
+                    "paged": paged_trace,
+                },
+            }
+            return
+        except Exception as exc:
+            import traceback
+            traceback.print_exc()
+
+    # Offline / Laptop Replica round-robin streaming across N users
+    pieces_by_rid = {}
+    reqs = []
+    init_rows = []
+    sim_cap = max(capacity, 2048)
+    alloc_pool = PagedAllocator(sim_cap, block_size=block_size)
+
+    for rid in range(n):
+        p_txt = clean_prompts[rid]
+        lim = per_req_limits[rid]
+        full_txt = _replica_response_for_prompt(p_txt, max_new=lim)
+        p_len = max(8, len(re.findall(r"\s*\S+", p_txt)))
+        g_pieces = (re.findall(r"\s*\S+", full_txt) or [full_txt])[:lim]
+        pieces_by_rid[rid] = g_pieces
+        r = Request(rid, 0, p_len, clean_max_outs[rid], len(g_pieces))
+        reqs.append(r)
+        alloc_pool.admit(r)
+        blks = list(alloc_pool.tables[rid])
+        trad_tok = p_len + clean_max_outs[rid]
+        paged_tok = len(blks) * block_size
+        init_rows.append({
+            "rid": rid, "prompt": p_txt, "output": "",
+            "prompt_len": p_len, "gen_len": 0, "max_out": clean_max_outs[rid], "blocks": blks,
+            "trad_tokens": trad_tok, "paged_tokens": paged_tok,
+            "trad_mb": round(trad_tok * kb_per_token / 1024.0, 2),
+            "paged_mb": round(paged_tok * kb_per_token / 1024.0, 2),
+            "saved_pct": round(100.0 * (1.0 - paged_tok / trad_tok), 1),
+            "trad_wait": "-", "paged_wait": "-", "match": True,
+        })
+
+    yield {
+        "type": "init",
+        "mode": "replica",
+        "mode_label": f"Laptop Replica Streaming ({n} Concurrent Users · Qwen3-8B 144 KB/tok Geometry)",
+        "params": {"n": n, "capacity": capacity, "block": block_size, "seed": seed},
+        "kb_per_token": kb_per_token,
+        "capacity_mb": round(capacity * kb_per_token / 1024.0, 1),
+        "requests": init_rows,
+    }
+
+    streamed = {rid: [] for rid in range(n)}
+    max_rounds = max(len(v) for v in pieces_by_rid.values())
+    for step_idx in range(max_rounds):
+        for rid in range(n):
+            if step_idx >= len(pieces_by_rid[rid]):
+                continue
+            alloc_pool.grow(rid)
+            streamed[rid].append(pieces_by_rid[rid][step_idx])
+            row = init_rows[rid]
+            row["output"] = "".join(streamed[rid]).strip()
+            row["gen_len"] = len(streamed[rid])
+            row["blocks"] = list(alloc_pool.tables[rid])
+            row["paged_tokens"] = len(row["blocks"]) * block_size
+            row["paged_mb"] = round(row["paged_tokens"] * kb_per_token / 1024.0, 2)
+            row["saved_pct"] = round(100.0 * (1.0 - row["paged_tokens"] / row["trad_tokens"]), 1)
+            tot_trad = sum(r["trad_tokens"] for r in init_rows)
+            tot_paged = sum(r["paged_tokens"] for r in init_rows)
+            if stream_delay_ms > 0:
+                time.sleep(stream_delay_ms / 1000.0)
+            yield {
+                "type": "batch_token",
+                "rid": rid,
+                "row": row,
+                "total_trad_mb": round(tot_trad * kb_per_token / 1024.0, 2),
+                "total_paged_mb": round(tot_paged * kb_per_token / 1024.0, 2),
+                "saved_pct": round(100.0 * (1.0 - tot_paged / tot_trad), 1),
+            }
+
+    trad_trace = run_trace(reqs, TraditionalAllocator(capacity))
+    paged_trace = run_trace(reqs, PagedAllocator(capacity, block_size))
+    trad_waits = _extract_wait_map(reqs, trad_trace)
+    paged_waits = _extract_wait_map(reqs, paged_trace)
+    for rid in range(n):
+        init_rows[rid]["trad_wait"] = trad_waits.get(rid)
+        init_rows[rid]["paged_wait"] = paged_waits.get(rid)
+
+    peak_trad = max((f["allocated"] for f in trad_trace["frames"]), default=0)
+    peak_paged = max((f["allocated"] for f in paged_trace["frames"]), default=0)
+    tot_trad = sum(r["trad_tokens"] for r in init_rows)
+    tot_paged = sum(r["paged_tokens"] for r in init_rows)
+    yield {
+        "type": "done",
+        "result": {
+            "ok": True,
+            "mode": "replica",
+            "auto_mode": False,
+            "mode_label": f"Laptop Replica ({n} Concurrent Users · Qwen3-8B 144 KB/tok Geometry)",
+            "params": {"n": n, "capacity": capacity, "block": block_size, "seed": seed},
+            "kb_per_token": kb_per_token,
+            "capacity_mb": round(capacity * kb_per_token / 1024.0, 1),
+            "total_trad_mb": round(tot_trad * kb_per_token / 1024.0, 2),
+            "total_paged_mb": round(tot_paged * kb_per_token / 1024.0, 2),
+            "peak_trad_mb": round(peak_trad * kb_per_token / 1024.0, 2),
+            "peak_paged_mb": round(peak_paged * kb_per_token / 1024.0, 2),
+            "saved_pct": round(100.0 * (1.0 - tot_paged / tot_trad), 1) if tot_trad else 0.0,
+            "requests": init_rows,
+            "traditional": trad_trace,
+            "paged": paged_trace,
+        },
+    }
+
+
 def build_sim_payload(qs):
     n = max(5, min(200, int(qs.get("n", ["50"])[0])))
     cap = max(512, min(8192, int(qs.get("capacity", ["2048"])[0])))
@@ -874,6 +1255,21 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+
+    def _send_ndjson_stream(self, events_iter):
+        self.close_connection = True
+        self.send_response(200)
+        self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("X-Accel-Buffering", "no")
+        self.end_headers()
+        for ev in events_iter:
+            try:
+                line = (json.dumps(ev) + "\n").encode("utf-8")
+                self.wfile.write(line)
+                self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError):
+                break
 
     def do_GET(self):
         parsed = urlparse(self.path)
@@ -952,6 +1348,40 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         parsed = urlparse(self.path)
+        if parsed.path == "/api/prompt_stream":
+            length = int(self.headers.get("Content-Length", "0"))
+            raw = self.rfile.read(length) if length > 0 else b"{}"
+            try:
+                body = json.loads(raw.decode("utf-8"))
+            except Exception:
+                body = {}
+            mo = int(body.get("max_out", 256))
+            mn = body.get("max_new")
+            self._send_ndjson_stream(iter_prompt_compare(
+                prompt=body.get("prompt", ""),
+                max_out=mo,
+                block_size=int(body.get("block_size", 8)),
+                max_new=int(mn) if mn is not None else None,
+            ))
+            return
+        if parsed.path == "/api/batch_stream":
+            length = int(self.headers.get("Content-Length", "0"))
+            raw = self.rfile.read(length) if length > 0 else b"{}"
+            try:
+                body = json.loads(raw.decode("utf-8"))
+            except Exception:
+                body = {}
+            mn = body.get("max_new")
+            self._send_ndjson_stream(iter_batch_stream(
+                prompts=body.get("prompts"),
+                num_requests=int(body.get("num_requests", 5)),
+                max_outs=body.get("max_outs"),
+                capacity=int(body.get("capacity", 1024)),
+                block_size=int(body.get("block_size", 8)),
+                max_new=int(mn) if mn is not None else None,
+                seed=int(body.get("seed", 42)),
+            ))
+            return
         if parsed.path == "/api/prompt_compare":
             length = int(self.headers.get("Content-Length", "0"))
             raw = self.rfile.read(length) if length > 0 else b"{}"
