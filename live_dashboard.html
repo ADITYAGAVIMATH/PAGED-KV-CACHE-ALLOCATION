@@ -1873,7 +1873,7 @@ async function runBatchOrSingle() {
     const res = await fetch("/api/batch_compare", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ prompts, max_outs, num_requests: n, capacity: cap, block_size, max_new: 36, seed: 42 }),
+      body: JSON.stringify({ prompts, max_outs, num_requests: n, capacity: cap, block_size, seed: 42 }),
     });
     batchCompareData = await res.json();
     renderBatchCompare();
@@ -2032,7 +2032,7 @@ async function runPromptCompare() {
     const res = await fetch("/api/prompt_compare", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ prompt, max_out, block_size, max_new: 64 }),
+      body: JSON.stringify({ prompt, max_out, block_size, max_new: max_out }),
     });
     promptCompareData = await res.json();
     selectedPromptToken = Math.max(0, promptCompareData.used_tokens - 1);

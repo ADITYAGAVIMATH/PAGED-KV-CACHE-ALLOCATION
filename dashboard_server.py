@@ -338,44 +338,94 @@ def _format_kv_prompt_metrics(
     }
 
 
-def _replica_response_for_prompt(prompt):
+_REPLICA_BANK = [
+    "Operating systems use memory paging to divide physical RAM into small, uniform fixed-size blocks called frames rather than requiring one huge contiguous region.",
+    "During Large Language Model inference, each generated token attends to Key and Value tensors cached from every earlier token so past computations are never repeated.",
+    "Because an LLM's final output length is unknown before generation finishes, traditional contiguous allocators reserve a single worst-case buffer sized for prompt plus max_out tokens.",
+    "Whenever a user's actual response ends early—for instance stopping at 40 tokens despite a 512-token max_out budget—the unused tail slots remain locked and wasted until completion.",
+    "This unused space locked inside a request's own contiguous allocation is known as internal fragmentation, frequently wasting more than half of allocated GPU VRAM.",
+    "Simultaneously, as concurrent requests finish at unpredictable times, freed contiguous slices break memory into scattered small gaps that new large requests cannot fit into.",
+    "Those unusable holes stuck between active allocations constitute external fragmentation, forcing new users to wait in the queue even when total free memory looks plentiful.",
+    "Paged KV-Cache solves both problems by splitting GPU Key-Value VRAM into small uniform blocks, typically holding 4 to 16 tokens per physical page.",
+    "When a new request arrives, the allocator assigns only enough physical blocks to cover its initial prompt tokens using ceil(prompt_len / block_size).",
+    "As decoding proceeds step by step, one new physical block is pulled lazily from a free-block stack only when the request's current tail block becomes full.",
+    "Physical blocks for a single sequence never need to sit side by side in GPU memory because a per-request page table maps logical blocks to physical frame IDs.",
+    "Exact hardware address lookup translates logical token position p to physical slot via tables[rid][p // B] * B + (p % B), adding zero approximation error.",
+    "Because every physical block has identical size B, any free block in the pool can serve any request, driving external fragmentation identically down to 0.0%.",
+    "Internal waste per active request shrinks from hundreds of unused worst-case tokens down to at most (B - 1) spare slots inside its final trailing page.",
+    "Selecting a balanced block size such as B = 4 or B = 8 achieves over 90% memory utilisation while keeping page-table lookup metadata compact.",
+    "Oversized blocks like B = 256 re-introduce internal tail waste (up to 255 empty slots per user), whereas tiny blocks of B = 1 inflate page-table entries fourfold.",
+    "Under extreme concurrency when 100% of VRAM fills up, CPU Swap Preemption saves a victim request's KV blocks to host RAM rather than discarding generated progress.",
+    "Resuming that paused sequence restores its saved blocks cleanly without paying costly recomputation overhead.",
+    "When multiple queries begin with an identical system prompt, Automatic Prefix Sharing pins read-only shared blocks once using reference counts greater than one.",
+    "Copy-on-Write ensures that diverging tokens inside a shared tail block transparently allocate a private copy, isolating every user's state safely.",
+    "In Grouped-Query Attention models such as Qwen3-8B, multiple query heads share compact KV heads, making dynamic paging even more effective per megabyte of VRAM.",
+    "Combined together, paged allocation, CPU swapping, and prefix sharing maximise batch concurrency, slash queue latency, and deliver 100% token-for-token output parity.",
+]
+
+
+def _replica_response_for_prompt(prompt, max_new=256):
     low = prompt.lower()
-    if "paging" in low or "virtual memory" in low:
-        return (
-            "Operating systems use memory paging to map non-contiguous physical frames into a unified logical space, "
-            "eliminating external fragmentation. Similarly, Paged KV-Cache splits transformer attention states into "
-            "fixed-size blocks allocated lazily per token instead of reserving worst-case contiguous VRAM upfront."
-        )
-    if "kv" in low or "cache" in low or "attention" in low:
-        return (
-            "During autoregressive decoding, the KV cache stores Key and Value tensors from every prior token so the "
-            "model avoids recomputing history on every step. Paging this cache in small blocks removes wasted tail "
-            "reservations while maintaining identical attention outputs."
-        )
-    if "haiku" in low or "poem" in low:
-        return (
-            "Small pages unite,\nScattered frames across the card,\nZero gaps wasted."
-        )
-    if "fragmentation" in low or "waste" in low:
-        return (
-            "Traditional allocators lock full prompt plus max_out regions upfront, wasting unused tail slots and "
-            "leaving trapped memory holes. Fixed-size block paging reduces external fragmentation to zero percent "
-            "and bounds internal tail waste under one block."
-        )
+    if ("haiku" in low or "poem" in low) and not re.search(r"\d+", low):
+        return "Small pages unite,\nScattered frames across the card,\nZero gaps wasted."
+
+    m = re.search(r"(\d+)\s*(?:sentences?|lines?|points?|steps?|bullets?)", low)
+    if m:
+        target_sentences = max(1, min(25, int(m.group(1))))
+    elif any(k in low for k in ("detail", "detailed", "long", "thorough", "elaborate", "comprehensive", "paragraph")):
+        target_sentences = 8
+    else:
+        target_sentences = 2
+
     words = [w for w in re.findall(r"[A-Za-z0-9_'-]+", prompt) if len(w) > 2][:6]
     topic = " ".join(words) if words else "the submitted query"
-    return (
-        f"Paged KV-Cache processes '{topic}' by storing only active prompt and generated tokens inside compact "
-        "fixed-size GPU blocks rather than reserving the entire worst-case output budget in one contiguous slice."
-    )
+
+    # Build ordered sentences relevant to prompt keywords first, then pull remaining explanation sentences
+    prioritized = []
+    if any(k in low for k in ("paging", "virtual memory", "page table", "os", "operating")):
+        prioritized = _REPLICA_BANK[:]
+    elif any(k in low for k in ("kv", "cache", "attention", "qwen")):
+        prioritized = _REPLICA_BANK[1:] + _REPLICA_BANK[:1]
+    elif any(k in low for k in ("fragmentation", "waste", "contiguous")):
+        prioritized = _REPLICA_BANK[3:] + _REPLICA_BANK[:3]
+    elif any(k in low for k in ("prefix", "cow", "copy", "swap", "preempt")):
+        prioritized = _REPLICA_BANK[16:] + _REPLICA_BANK[:16]
+    else:
+        lead = (
+            f"Regarding '{topic}', Paged KV-Cache dynamically allocates small fixed-size memory blocks as tokens generate "
+            "instead of locking an oversized contiguous worst-case buffer upfront."
+        )
+        prioritized = [lead] + _REPLICA_BANK
+
+    # Repeat cleanly only if caller explicitly asks for > len(_REPLICA_BANK) sentences (e.g. 23..25)
+    sentences = []
+    idx = 0
+    while len(sentences) < target_sentences:
+        s = prioritized[idx % len(prioritized)]
+        sentences.append(s)
+        idx += 1
+
+    # Respect actual token budget (max_new tokens) while returning clean word spacing
+    tokens_out = []
+    for sent_idx, s in enumerate(sentences):
+        prefix = "" if sent_idx == 0 else " "
+        pieces = re.findall(r"\s*\S+", prefix + s)
+        if len(tokens_out) + len(pieces) > max_new:
+            rem = max_new - len(tokens_out)
+            if rem > 0:
+                tokens_out.extend(pieces[:rem])
+            break
+        tokens_out.extend(pieces)
+    return "".join(tokens_out).strip()
 
 
-def run_prompt_compare(prompt, max_out=256, block_size=8, max_new=64, allow_cuda=True):
+def run_prompt_compare(prompt, max_out=256, block_size=8, max_new=None, allow_cuda=True):
     """Run user prompt through Qwen3-8B (CUDA) or replica allocator and compare Traditional vs Paged KV."""
     clean_prompt = (prompt or "").strip() or "Explain in 2 sentences why operating systems use memory paging."
     max_out = max(64, min(512, int(max_out)))
     block_size = max(1, min(64, int(block_size)))
-    max_new = max(8, min(128, int(max_new), max_out))
+    eff_max_new = max_out if max_new is None else int(max_new)
+    max_new = max(8, min(512, eff_max_new, max_out))
 
     env = detect_environment()
     if allow_cuda and env["cuda"] and env["has_transformers"]:
@@ -468,7 +518,7 @@ def run_prompt_compare(prompt, max_out=256, block_size=8, max_new=64, allow_cuda
         fallback_note = ""
 
     # Offline / Laptop Replica execution using real TraditionalAllocator & PagedAllocator + Qwen3-8B 144 KB/tok geometry
-    output_text = _replica_response_for_prompt(clean_prompt)
+    output_text = _replica_response_for_prompt(clean_prompt, max_new=max_new)
     prompt_pieces = re.findall(r"\s*\S+", clean_prompt) or [clean_prompt]
     gen_pieces = (re.findall(r"\s*\S+", output_text) or [output_text])[:max_new]
 
@@ -569,7 +619,7 @@ def run_batch_compare(
     max_outs=None,
     capacity=1024,
     block_size=8,
-    max_new=36,
+    max_new=None,
     seed=42,
     allow_cuda=True,
 ):
@@ -577,7 +627,6 @@ def run_batch_compare(
     n = max(1, min(200, int(num_requests)))
     capacity = max(512, min(8192, int(capacity)))
     block_size = max(1, min(64, int(block_size)))
-    max_new = max(8, min(64, int(max_new)))
     kb_per_token = 144.0
 
     env = detect_environment()
@@ -601,6 +650,8 @@ def run_batch_compare(
             max(64, min(512, int(max_outs[i]))) if i < len(max_outs) else [256, 512, 256][i % 3]
             for i in range(n)
         ]
+        global_cap = max(clean_max_outs) if max_new is None else max(8, min(512, int(max_new)))
+        per_req_limits = [min(mo, global_cap) for mo in clean_max_outs]
 
         # Run live Qwen/Qwen3-8B concurrently on CUDA GPU when available
         cuda_done = False
@@ -612,7 +663,10 @@ def run_batch_compare(
                 tok, model = _get_qwen_bundle()
                 prompt_ids_list = [format_prompt(tok, p).to("cuda") for p in clean_prompts]
                 eos_id = tok.eos_token_id
-                needed = sum(math.ceil((ids.shape[1] + max_new) / block_size) * block_size for ids in prompt_ids_list)
+                needed = sum(
+                    math.ceil((ids.shape[1] + per_req_limits[i]) / block_size) * block_size
+                    for i, ids in enumerate(prompt_ids_list)
+                )
                 pool = GPUPagedKVPool(
                     model.config,
                     capacity=max(capacity, needed + 32),
@@ -623,17 +677,18 @@ def run_batch_compare(
                 kb_per_token = pool.bytes_per_token / 1024.0
 
                 state = {}
-                for rid, (ids, mo) in enumerate(zip(prompt_ids_list, clean_max_outs)):
-                    req = Request(rid, 0, int(ids.shape[1]), mo, max_new)
+                for rid, (ids, mo, lim) in enumerate(zip(prompt_ids_list, clean_max_outs, per_req_limits)):
+                    req = Request(rid, 0, int(ids.shape[1]), mo, lim)
                     pool.alloc.admit(req)
                     pool.alloc.length[rid] = 0
-                    state[rid] = {"inp": ids, "out": [], "done": False, "prompt_len": int(ids.shape[1])}
+                    state[rid] = {"inp": ids, "out": [], "done": False, "prompt_len": int(ids.shape[1]), "limit": lim}
 
                 with torch.no_grad():
-                    for _ in range(max_new):
+                    for _ in range(max(per_req_limits)):
                         progressed = False
                         for rid, s in state.items():
-                            if s["done"]:
+                            if s["done"] or len(s["out"]) >= s["limit"]:
+                                s["done"] = True
                                 continue
                             progressed = True
                             old = pool.alloc.length[rid]
@@ -693,9 +748,10 @@ def run_batch_compare(
             reqs = []
             for rid in range(n):
                 p_txt = clean_prompts[rid]
-                out_txt = _replica_response_for_prompt(p_txt)
+                lim = per_req_limits[rid]
+                out_txt = _replica_response_for_prompt(p_txt, max_new=lim)
                 p_len = max(8, len(re.findall(r"\s*\S+", p_txt)))
-                g_len = min(max_new, max(12, len(re.findall(r"\s*\S+", out_txt))))
+                g_len = min(lim, max(12, len(re.findall(r"\s*\S+", out_txt))))
                 reqs.append(Request(rid, 0, p_len, clean_max_outs[rid], g_len))
                 user_rows.append({
                     "rid": rid,
@@ -855,11 +911,13 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return
 
         if parsed.path == "/api/prompt_compare":
+            mo = int(qs.get("max_out", ["256"])[0])
+            mn = qs.get("max_new", [None])[0]
             result = run_prompt_compare(
                 prompt=qs.get("prompt", [""])[0],
-                max_out=int(qs.get("max_out", ["256"])[0]),
+                max_out=mo,
                 block_size=int(qs.get("block_size", ["8"])[0]),
-                max_new=int(qs.get("max_new", ["64"])[0]),
+                max_new=int(mn) if mn is not None else None,
             )
             self._send_json(result)
             return
@@ -901,11 +959,13 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 body = json.loads(raw.decode("utf-8"))
             except Exception:
                 body = {}
+            mo = int(body.get("max_out", 256))
+            mn = body.get("max_new")
             result = run_prompt_compare(
                 prompt=body.get("prompt", ""),
-                max_out=int(body.get("max_out", 256)),
+                max_out=mo,
                 block_size=int(body.get("block_size", 8)),
-                max_new=int(body.get("max_new", 64)),
+                max_new=int(mn) if mn is not None else None,
             )
             self._send_json(result)
             return
@@ -916,13 +976,14 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 body = json.loads(raw.decode("utf-8"))
             except Exception:
                 body = {}
+            mn = body.get("max_new")
             result = run_batch_compare(
                 prompts=body.get("prompts"),
                 num_requests=int(body.get("num_requests", 5)),
                 max_outs=body.get("max_outs"),
                 capacity=int(body.get("capacity", 1024)),
                 block_size=int(body.get("block_size", 8)),
-                max_new=int(body.get("max_new", 36)),
+                max_new=int(mn) if mn is not None else None,
                 seed=int(body.get("seed", 42)),
             )
             self._send_json(result)

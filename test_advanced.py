@@ -137,3 +137,12 @@ def test_batch_compare_custom_and_auto_workload():
     assert len(auto25["requests"]) == 25
     assert auto25["paged"]["summary"]["Completed"] == 25
     assert auto25["paged"]["steps"] <= auto25["traditional"]["steps"]
+
+
+def test_long_prompt_scales_with_max_out():
+    from dashboard_server import run_prompt_compare
+    r128 = run_prompt_compare("Explain in 20 sentence why OS use memory paging.", max_out=128, block_size=8, allow_cuda=False)
+    r512 = run_prompt_compare("Explain in 20 sentence why OS use memory paging.", max_out=512, block_size=8, allow_cuda=False)
+    assert r128["gen_len"] == 128
+    assert r512["gen_len"] > 300
+    assert len(r512["blocks"]) > len(r128["blocks"])
