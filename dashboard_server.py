@@ -112,6 +112,7 @@ def run_trace(requests, alloc):
             events.append(f"BLOCKED Req #{queue[0].rid} (needs {queue[0].reservation} contiguous)")
 
         finished = []
+        step_preempts = 0
         for req in list(running):
             if req not in running:
                 continue
@@ -120,6 +121,7 @@ def run_trace(requests, alloc):
                 alloc.free(victim.rid)
                 queue.appendleft(victim)
                 preemptions += 1
+                step_preempts += 1
                 events.append(f"Preempted Req #{victim.rid} (pool full)")
                 if victim is req:
                     break
@@ -138,14 +140,43 @@ def run_trace(requests, alloc):
         history.append(h)
         maps.append(rle_encode(alloc.memory_map()))
 
-        tables_snap = {}
-        if hasattr(alloc, "tables"):
-            tables_snap = {str(rid): list(tbl) for rid, tbl in list(alloc.tables.items())[:12]}
+        is_paged = hasattr(alloc, "tables")
+        if is_paged:
+            tables_snap = {str(rid): list(tbl) for rid, tbl in list(alloc.tables.items())[:16]}
+            active_reqs = [
+                [r.rid, r.prompt, alloc.length[r.rid], len(alloc.tables[r.rid]) * alloc.block_size]
+                for r in running[:16]
+            ]
         else:
             tables_snap = {
                 str(rid): [start, size, used]
-                for rid, (start, size, used) in list(alloc.regions.items())[:12]
+                for rid, (start, size, used) in list(alloc.regions.items())[:16]
             }
+            active_reqs = [
+                [r.rid, r.prompt, alloc.regions[r.rid][2], alloc.regions[r.rid][1]]
+                for r in running[:16]
+            ]
+
+        waste_slots = h["allocated"] - h["used"]
+        if blocked:
+            narrator = (
+                f"Blocked! {alloc.capacity - h['allocated']} slots are free in scattered gaps, "
+                f"but Req #{queue[0].rid} needs {queue[0].reservation} slots in one continuous piece."
+            )
+        elif step_preempts > 0:
+            narrator = (
+                f"Memory 100% full — Paged paused {step_preempts} newest request(s) so older ones finish cleanly."
+            )
+        elif is_paged:
+            narrator = (
+                f"{len(running)} users active across compact {alloc.block_size}-slot pads; "
+                f"only {waste_slots} spare tail slots, 0% gap waste."
+            )
+        else:
+            narrator = (
+                f"{len(running)} users hold {h['allocated']} contiguous slots, "
+                f"leaving {waste_slots} slots locked and wasted."
+            )
 
         frames.append({
             "step": step,
@@ -153,10 +184,13 @@ def run_trace(requests, alloc):
             "allocated": h["allocated"],
             "running": h["running"],
             "queue": len(queue),
+            "completed": completed + len(finished),
             "blocked": blocked,
             "external": h["external"],
             "table_entries": h["table"],
             "tables": tables_snap,
+            "active_reqs": active_reqs,
+            "narrator": narrator,
             "events": events[:6],
         })
 
@@ -172,7 +206,13 @@ def run_trace(requests, alloc):
         "rejected": rejected, "preemptions": preemptions, "frag_blocks": frag_blocks,
         "waits": waits, "capacity": alloc.capacity,
     }
-    return {"summary": summarise(res), "frames": frames, "maps": maps, "steps": step}
+    return {
+        "summary": summarise(res),
+        "total_requests": len(requests),
+        "frames": frames,
+        "maps": maps,
+        "steps": step,
+    }
 
 
 VERIFIED_QWEN_RESULT = {
