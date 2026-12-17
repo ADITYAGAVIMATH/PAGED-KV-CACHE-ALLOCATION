@@ -439,6 +439,143 @@
       color: #fff;
       margin: 2px;
     }
+
+    /* Interactive Prompt KV Comparator */
+    .prompt-lab {
+      margin-top: 26px;
+      padding-top: 20px;
+      border-top: 2px solid var(--border-strong);
+    }
+    .prompt-input-row {
+      display: flex;
+      gap: 12px;
+      align-items: flex-start;
+      flex-wrap: wrap;
+      background: var(--subtle);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 12px 14px;
+      margin-bottom: 14px;
+    }
+    .prompt-input-row textarea {
+      flex: 1;
+      min-width: 260px;
+      font-family: var(--sans);
+      font-size: 0.88rem;
+      color: var(--ink);
+      background: var(--bg);
+      border: 1px solid var(--border-strong);
+      border-radius: 4px;
+      padding: 8px 10px;
+      resize: vertical;
+      line-height: 1.45;
+    }
+    .prompt-input-row textarea:focus {
+      outline: 2px solid var(--accent);
+      border-color: var(--accent);
+    }
+    .preset-pills {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+      margin-bottom: 8px;
+    }
+    .pill-btn {
+      font-size: 0.76rem;
+      padding: 3px 9px;
+      border-radius: 99px;
+      border: 1px solid var(--border-strong);
+      background: var(--bg);
+      color: var(--ink-2);
+      cursor: pointer;
+    }
+    .pill-btn:hover { border-color: var(--ink); color: var(--ink); }
+    .prompt-out-card {
+      background: var(--subtle);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 12px 14px;
+      margin-bottom: 16px;
+    }
+    .prompt-out-meta {
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px;
+      font-size: 0.78rem;
+      color: var(--muted);
+      margin-bottom: 6px;
+    }
+    .prompt-out-text {
+      font-size: 0.92rem;
+      color: var(--ink);
+      line-height: 1.55;
+      white-space: pre-wrap;
+    }
+    .gpu-summary-5 {
+      display: grid;
+      grid-template-columns: repeat(5, 1fr);
+      gap: 14px;
+      padding: 14px 0;
+      border-top: 1px solid var(--border);
+      border-bottom: 1px solid var(--border);
+      margin: 12px 0 18px;
+    }
+    @media (max-width: 960px) { .gpu-summary-5 { grid-template-columns: 1fr 1fr; } }
+    .blk-grid-wrap {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: flex-start;
+    }
+    .kv-blk-box {
+      border: 1px solid var(--border-strong);
+      border-radius: 4px;
+      padding: 5px 6px;
+      background: var(--subtle);
+    }
+    .kv-blk-box .blk-hdr {
+      font-family: var(--mono);
+      font-size: 0.71rem;
+      font-weight: 600;
+      color: var(--ink-2);
+      margin-bottom: 4px;
+    }
+    .kv-slot-row { display: flex; gap: 2px; }
+    .kv-slot {
+      width: 13px;
+      height: 16px;
+      border-radius: 2px;
+      cursor: pointer;
+    }
+    .kv-slot.prompt { background: #2b5b84; }
+    .kv-slot.gen { background: #0f766e; }
+    .kv-slot.tail {
+      background: repeating-linear-gradient(-45deg, #e5e7eb, #e5e7eb 2px, #cbd5e1 2px, #cbd5e1 4px);
+      cursor: default;
+    }
+    .kv-slot.sel { outline: 2px solid #f59e0b; outline-offset: 1px; }
+    .tok-chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+      max-height: 155px;
+      overflow-y: auto;
+      padding: 2px 0;
+    }
+    .tok-chip {
+      font-family: var(--mono);
+      font-size: 0.74rem;
+      padding: 2px 6px;
+      border-radius: 3px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--ink);
+      cursor: pointer;
+    }
+    .tok-chip.prompt { border-left: 3px solid #2b5b84; }
+    .tok-chip.gen { border-left: 3px solid #0f766e; }
+    .tok-chip.sel { background: #fef3c7; border-color: #d97706; font-weight: 600; }
   </style>
 </head>
 <body>
@@ -671,6 +808,91 @@
         <div class="sec-head"><h2>Live Execution Output</h2></div>
         <pre id="gpuRawLog" class="log-stream" style="height:220px;margin:0;white-space:pre-wrap"></pre>
       </div>
+
+      <!-- INTERACTIVE LIVE PROMPT COMPARATOR -->
+      <section class="prompt-lab">
+        <div class="sec-head">
+          <h2>Interactive Prompt KV-Cache Comparator (Enter Any Prompt)</h2>
+          <span class="hint">See Traditional contiguous reservation vs. Paged KV blocks for your exact prompt &amp; reply</span>
+        </div>
+
+        <div class="preset-pills">
+          <button class="pill-btn" onclick="setPromptPreset('Explain in 2 sentences why operating systems use memory paging.')">OS Memory Paging</button>
+          <button class="pill-btn" onclick="setPromptPreset('What is a KV cache in large language models? Answer concisely.')">KV Cache Role</button>
+          <button class="pill-btn" onclick="setPromptPreset('Explain how internal and external fragmentation slow down GPU serving.')">Fragmentation Cost</button>
+          <button class="pill-btn" onclick="setPromptPreset('Write a short 3-line haiku about GPU memory pages.')">GPU Haiku</button>
+        </div>
+
+        <div class="prompt-input-row">
+          <textarea id="promptInput" rows="2" placeholder="Type any prompt for Qwen/Qwen3-8B (e.g., Explain why paged KV-cache saves VRAM)...">Explain in 2 sentences why operating systems use memory paging.</textarea>
+          <div style="display:flex;flex-direction:column;gap:8px;min-width:210px">
+            <div class="tool-group">
+              <span class="tool-label">Max Out</span>
+              <select id="promptMaxOut">
+                <option value="128">128 tok</option>
+                <option value="256" selected>256 tok</option>
+                <option value="512">512 tok</option>
+              </select>
+              <span class="tool-label">Block</span>
+              <select id="promptBlock">
+                <option value="4">4</option>
+                <option value="8" selected>8</option>
+                <option value="16">16</option>
+              </select>
+            </div>
+            <button id="promptRunBtn" class="btn btn-primary" onclick="runPromptCompare()">Generate &amp; Compare KV</button>
+          </div>
+        </div>
+
+        <div id="promptOutCard" class="prompt-out-card">
+          <div class="prompt-out-meta">
+            <span id="promptModeBadge" style="font-weight:600;color:var(--ink-2)">Ready — press Generate &amp; Compare KV</span>
+            <span id="promptParityBadge" class="ok-text"></span>
+          </div>
+          <div id="promptOutText" class="prompt-out-text">Enter any prompt above and click Generate &amp; Compare KV to inspect its generated answer and exact Traditional vs. Paged KV allocation.</div>
+        </div>
+
+        <div id="promptCompareBody" style="display:none">
+          <div class="gpu-summary-5">
+            <div class="stat-cell"><div class="lbl">Prompt + Output Used</div><div id="pcUsed" class="val">-</div></div>
+            <div class="stat-cell"><div class="lbl">Traditional Reserved (Worst-Case)</div><div id="pcTrad" class="val" style="color:var(--trad)">-</div></div>
+            <div class="stat-cell"><div class="lbl">Paged Allocated (Lazy Blocks)</div><div id="pcPaged" class="val" style="color:var(--paged)">-</div></div>
+            <div class="stat-cell"><div class="lbl">KV VRAM Saved</div><div id="pcSaved" class="val" style="color:var(--paged)">-</div></div>
+            <div class="stat-cell"><div class="lbl">Users Fitting in 1 GB KV Pool</div><div id="pcConc" class="val">-</div></div>
+          </div>
+
+          <div class="ruler-block" style="border-top:none;padding-top:4px">
+            <div class="sec-head">
+              <h2>Proportional VRAM Footprint (0 &rarr; Traditional Worst-Case Reservation)</h2>
+              <div class="legend" style="margin:0">
+                <span><i class="box-sw" style="background:#2b5b84"></i>Prompt KV</span>
+                <span><i class="box-sw" style="background:#0f766e"></i>Generated KV</span>
+                <span><i class="box-sw hatch"></i>Reserved &amp; Wasted</span>
+                <span><i class="box-sw" style="background:#ecfdf5;border-color:#0f766e"></i>Reclaimed VRAM</span>
+              </div>
+            </div>
+            <canvas id="promptRulerCanvas" style="width:100%;height:112px;display:block;border:1px solid var(--border);border-radius:4px;background:#fff"></canvas>
+          </div>
+
+          <div class="split-2" style="margin-top:14px">
+            <div>
+              <div class="sec-head">
+                <h2>Paged Physical KV Blocks (<span id="pcBlkTitle">B = 8</span>)</h2>
+                <span class="hint">Blue = prompt &middot; Teal = generated &middot; Grey = unused tail &lt; B</span>
+              </div>
+              <div id="pcBlockGrid" class="blk-grid-wrap"></div>
+            </div>
+            <div>
+              <div class="sec-head">
+                <h2>Token-to-Block Inspector</h2>
+                <span class="hint">Click any prompt or reply token to locate its GPU slot</span>
+              </div>
+              <div id="pcTokenChips" class="tok-chips"></div>
+              <div id="pcTokenDetail" class="translator">Click any token above to verify its physical KV block and slot.</div>
+            </div>
+          </div>
+        </div>
+      </section>
     </div>
   </div>
 
@@ -693,13 +915,23 @@ let prevPagedCells = null;
 let tradFlash = null;
 let pagedFlash = null;
 
+let envIsCuda = false;
+
 function switchTab(name, btn) {
   document.querySelectorAll(".panel").forEach(p => p.classList.remove("active"));
   document.querySelectorAll(".tab-btn").forEach(b => b.classList.remove("active"));
   document.getElementById("tab-" + name).classList.add("active");
   btn.classList.add("active");
   document.getElementById("viewToggle").style.display = name === "sim" ? "inline-flex" : "none";
+  if (name === "gpu") {
+    if (promptCompareData) setTimeout(() => drawPromptCompareRuler(promptCompareData), 10);
+    else if (!envIsCuda) runPromptCompare();
+  }
 }
+
+window.addEventListener("resize", () => {
+  if (promptCompareData) drawPromptCompareRuler(promptCompareData);
+});
 
 function setViewMode(mode, btn) {
   viewMode = mode;
@@ -711,6 +943,7 @@ function setViewMode(mode, btn) {
 }
 
 function applyEnv(env) {
+  envIsCuda = !!env.cuda;
   const dot = document.getElementById("envDot");
   const txt = document.getElementById("envText");
   if (env.cuda) {
@@ -1164,6 +1397,179 @@ async function runGpuDemo(mode) {
   }
   const res = await fetch(`/api/gpu_demo?mode=${mode}`);
   applyGpuPayload(await res.json());
+}
+
+let promptCompareData = null;
+let selectedPromptToken = null;
+
+function setPromptPreset(text) {
+  document.getElementById("promptInput").value = text;
+  runPromptCompare();
+}
+
+function selectPromptToken(pos) {
+  selectedPromptToken = Number(pos);
+  renderPromptCompare();
+}
+
+function drawPromptCompareRuler(d) {
+  const canvas = document.getElementById("promptRulerCanvas");
+  if (!canvas) return;
+  const dpr = window.devicePixelRatio || 1;
+  const cssW = canvas.clientWidth || 900;
+  const cssH = 112;
+  if (canvas.width !== Math.round(cssW * dpr)) canvas.width = Math.round(cssW * dpr);
+  if (canvas.height !== Math.round(cssH * dpr)) canvas.height = Math.round(cssH * dpr);
+
+  const ctx = canvas.getContext("2d");
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, cssW, cssH);
+
+  const total = Math.max(1, d.trad_reserved_tokens);
+  const padL = 14, padR = 14, barX = padL, barW = cssW - padL - padR, barH = 26;
+  const xOf = (toks) => barX + (toks / total) * barW;
+
+  const drawRow = (y, label, rightTxt, allocToks, isPaged) => {
+    ctx.fillStyle = "#181a1f";
+    ctx.font = "600 12px var(--sans), sans-serif";
+    ctx.fillText(label, barX, y - 6);
+    ctx.fillStyle = isPaged ? "#0f766e" : "#b91c1c";
+    ctx.font = "600 11.5px var(--mono), monospace";
+    const m = ctx.measureText(rightTxt);
+    ctx.fillText(rightTxt, barX + barW - m.width, y - 6);
+
+    // Background track
+    ctx.fillStyle = isPaged ? "#ecfdf5" : "#f3f4f6";
+    ctx.fillRect(barX, y, barW, barH);
+    ctx.strokeStyle = isPaged ? "#99f6e4" : "#d1d5db";
+    ctx.strokeRect(barX, y, barW, barH);
+
+    // Prompt + Generated
+    const pW = (d.prompt_len / total) * barW;
+    const gW = (d.gen_len / total) * barW;
+    ctx.fillStyle = "#2b5b84";
+    ctx.fillRect(barX, y, pW, barH);
+    ctx.fillStyle = "#0f766e";
+    ctx.fillRect(barX + pW, y, gW, barH);
+
+    // Wasted hatch
+    const wasteStart = barX + pW + gW;
+    const allocEnd = xOf(allocToks);
+    const wW = Math.max(0, allocEnd - wasteStart);
+    if (wW > 0.5) {
+      ctx.fillStyle = "#e5e7eb";
+      ctx.fillRect(wasteStart, y, wW, barH);
+      ctx.strokeStyle = isPaged ? "#94a3b8" : "#f87171";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      for (let x = wasteStart; x < wasteStart + wW; x += 6) {
+        ctx.moveTo(x, y + barH);
+        ctx.lineTo(Math.min(wasteStart + wW, x + 6), y);
+      }
+      ctx.stroke();
+    }
+
+    if (isPaged && total - allocToks > 0) {
+      ctx.fillStyle = "#0f766e";
+      ctx.font = "500 11px var(--sans), sans-serif";
+      const freedTxt = `Freed ${total - allocToks} tok slots (${d.saved_mb.toFixed(2)} MB reclaimed for other users)`;
+      if (barX + barW - allocEnd > 230) {
+        ctx.fillText(freedTxt, allocEnd + 10, y + 17);
+      }
+    }
+  };
+
+  drawRow(22, "Traditional Contiguous Reservation (prompt + max_out)",
+    `${d.trad_mb.toFixed(2)} MB locked (${d.trad_wasted_tokens} tok wasted)`, d.trad_reserved_tokens, false);
+  drawRow(74, `Paged Block Allocation (B = ${d.block_size}, ${d.blocks.length} blocks)`,
+    `${d.paged_mb.toFixed(2)} MB used (${d.saved_pct}% saved)`, d.paged_allocated_tokens, true);
+}
+
+function renderPromptCompare() {
+  const d = promptCompareData;
+  if (!d) return;
+
+  document.getElementById("promptCompareBody").style.display = "block";
+  document.getElementById("promptModeBadge").textContent = d.mode_label;
+  document.getElementById("promptParityBadge").textContent =
+    `${d.exact_match ? "100% Exact Match (Traditional == Paged)" : "Mismatch"} · Trad ${d.trad_ms} ms / Paged ${d.paged_ms} ms`;
+  document.getElementById("promptOutText").textContent = d.output_text || "(empty generation)";
+
+  document.getElementById("pcUsed").textContent = `${d.prompt_len} + ${d.gen_len} = ${d.used_tokens} tok`;
+  document.getElementById("pcTrad").textContent = `${d.trad_mb.toFixed(2)} MB (${d.trad_reserved_tokens} tok)`;
+  document.getElementById("pcPaged").textContent = `${d.paged_mb.toFixed(2)} MB (${d.paged_allocated_tokens} tok)`;
+  document.getElementById("pcSaved").textContent = `${d.saved_pct}% (${d.saved_mb.toFixed(2)} MB)`;
+  document.getElementById("pcConc").textContent = `${d.per_gb_paged} vs ${d.per_gb_trad} (${d.conc_boost}x)`;
+
+  document.getElementById("pcBlkTitle").textContent = `B = ${d.block_size}, ${d.blocks.length} blocks × ${d.kb_per_token.toFixed(0)} KB/tok`;
+
+  // Render per-block grid
+  const bs = d.block_size;
+  const gridHtml = d.blocks.map((physBlk, blkIdx) => {
+    const slots = [];
+    for (let off = 0; off < bs; off++) {
+      const pos = blkIdx * bs + off;
+      let cls = "tail";
+      let title = `Unused tail slot in Blk ${physBlk}`;
+      if (pos < d.prompt_len) {
+        cls = "prompt";
+        title = `Token p=${pos} (Prompt) · Blk ${physBlk}[${off}]`;
+      } else if (pos < d.used_tokens) {
+        cls = "gen";
+        title = `Token p=${pos} (Generated) · Blk ${physBlk}[${off}]`;
+      }
+      if (selectedPromptToken === pos) cls += " sel";
+      const clickAttr = pos < d.used_tokens ? `onclick="selectPromptToken(${pos})"` : "";
+      slots.push(`<span class="kv-slot ${cls}" title="${title}" ${clickAttr}></span>`);
+    }
+    return `<div class="kv-blk-box"><div class="blk-hdr">Blk ${physBlk}</div><div class="kv-slot-row">${slots.join("")}</div></div>`;
+  }).join("");
+  document.getElementById("pcBlockGrid").innerHTML = gridHtml;
+
+  // Render token chips
+  const chipsHtml = d.tokens.map(t => {
+    const selCls = selectedPromptToken === t.pos ? "sel" : "";
+    const safeTxt = t.text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/\n/g, "\\n");
+    return `<button class="tok-chip ${t.kind} ${selCls}" onclick="selectPromptToken(${t.pos})">${safeTxt}</button>`;
+  }).join("");
+  document.getElementById("pcTokenChips").innerHTML = chipsHtml;
+
+  if (selectedPromptToken !== null && d.tokens[selectedPromptToken]) {
+    const tk = d.tokens[selectedPromptToken];
+    const tradEnd = d.trad_reserved_tokens - 1;
+    document.getElementById("pcTokenDetail").innerHTML =
+      `<b>Token p=${tk.pos}</b> ("${tk.text.replace(/\n/g, "\\n")}", ${tk.kind === "prompt" ? "Prompt" : "Generated"}) &mdash; ` +
+      `Paged: <code>tables[0][${tk.pos} // ${bs}] * ${bs} + (${tk.pos} mod ${bs}) = Blk ${tk.phys_blk} * ${bs} + ${tk.offset} = <b>Slot ${tk.slot}</b></code> ` +
+      `(while Traditional holds slots 0..${tradEnd} locked upfront)`;
+  } else {
+    document.getElementById("pcTokenDetail").textContent =
+      "Click any prompt or reply token chip above (or block cell on the left) to inspect its exact physical slot.";
+  }
+
+  drawPromptCompareRuler(d);
+}
+
+async function runPromptCompare() {
+  const prompt = document.getElementById("promptInput").value.trim();
+  const max_out = Number(document.getElementById("promptMaxOut").value);
+  const block_size = Number(document.getElementById("promptBlock").value);
+  const btn = document.getElementById("promptRunBtn");
+  btn.disabled = true;
+  btn.textContent = "Running...";
+  document.getElementById("promptModeBadge").textContent = "Executing Traditional vs. Paged KV generation...";
+  try {
+    const res = await fetch("/api/prompt_compare", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ prompt, max_out, block_size, max_new: 64 }),
+    });
+    promptCompareData = await res.json();
+    selectedPromptToken = Math.max(0, promptCompareData.used_tokens - 1);
+    renderPromptCompare();
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Generate & Compare KV";
+  }
 }
 
 if (window.__BOOT__) {

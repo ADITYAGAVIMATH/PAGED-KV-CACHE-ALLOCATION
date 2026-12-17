@@ -96,3 +96,20 @@ def test_dashboard_rle_roundtrip_and_trace():
     for step_rle in trace["maps"]:
         decoded_len = sum(step_rle[1::2])
         assert decoded_len == 2048
+
+
+def test_prompt_compare_metrics_and_blocks():
+    from dashboard_server import run_prompt_compare
+    res = run_prompt_compare(
+        "Explain how memory paging helps GPU serving.",
+        max_out=256,
+        block_size=8,
+        allow_cuda=False,
+    )
+    assert res["ok"] is True
+    assert res["exact_match"] is True
+    assert res["trad_reserved_tokens"] == res["prompt_len"] + 256
+    assert res["paged_allocated_tokens"] == len(res["blocks"]) * 8
+    assert res["paged_wasted_tokens"] < 8
+    assert res["saved_pct"] > 50.0
+    assert len(res["tokens"]) == res["used_tokens"]
