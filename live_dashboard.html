@@ -576,6 +576,17 @@
     .tok-chip.prompt { border-left: 3px solid #2b5b84; }
     .tok-chip.gen { border-left: 3px solid #0f766e; }
     .tok-chip.sel { background: #fef3c7; border-color: #d97706; font-weight: 600; }
+    @keyframes advFlash {
+      0% { background: #ccfbf1; }
+      100% { background: transparent; }
+    }
+    tr.adv-updated td { animation: advFlash 0.65s ease-out; }
+    .adv-status {
+      margin-top: 8px;
+      font-size: 0.78rem;
+      color: var(--muted);
+      font-family: var(--mono);
+    }
   </style>
 </head>
 <body>
@@ -741,17 +752,28 @@
     <div id="tab-adv" class="panel">
       <div class="toolbar">
         <div class="tool-group">
+          <span class="tool-label">Workload</span>
+          <select id="advScenario" onchange="syncAdvControl('scenario', this.value)">
+            <option value="10">10 requests</option>
+            <option value="50" selected>50 requests</option>
+            <option value="200">200 requests</option>
+          </select>
+          <span class="tool-label">Block</span>
+          <select id="advBlockSize" onchange="syncAdvControl('blockSize', this.value)">
+            <option value="1">1</option>
+            <option value="4" selected>4</option>
+            <option value="16">16</option>
+            <option value="64">64</option>
+            <option value="256">256</option>
+          </select>
           <span class="tool-label">Shared System Prompt Length</span>
-          <select id="prefixLen" onchange="loadSim()">
+          <select id="prefixLen" onchange="refreshAdvTable()">
             <option value="16">16 tokens</option>
             <option value="32" selected>32 tokens</option>
             <option value="64">64 tokens</option>
           </select>
         </div>
-        <div class="tool-label" style="font-weight:400">
-          Comparing preemption policies &amp; Copy-on-Write prefix reuse on the current workload
-        </div>
-        <button class="btn btn-primary" onclick="loadSim()">Refresh Table</button>
+        <button id="refreshAdvBtn" class="btn btn-primary" onclick="refreshAdvTable()">Refresh Table</button>
       </div>
 
       <table class="clean-tbl">
@@ -769,6 +791,7 @@
         </thead>
         <tbody id="advTableBody"></tbody>
       </table>
+      <div id="advStatusText" class="adv-status"></div>
 
       <div class="note-cols">
         <div>
@@ -965,8 +988,10 @@ async function loadEnv() {
 function applySim(data, initialUi) {
   simData = data;
   document.getElementById("scenario").value = String(data.params.n);
+  document.getElementById("advScenario").value = String(data.params.n);
   document.getElementById("capacity").value = String(data.params.capacity);
   document.getElementById("blockSize").value = String(data.params.block);
+  document.getElementById("advBlockSize").value = String(data.params.block);
   document.getElementById("seed").value = String(data.params.seed);
   document.getElementById("prefixLen").value = String(data.params.prefix_len);
 
@@ -1340,15 +1365,37 @@ function stepBy(delta) {
 function resetSim() { stopPlay(); prevTradCells = null; prevPagedCells = null; tradFlash = null; pagedFlash = null; curStep = 0; renderStep(); }
 function jumpStep(v) { stopPlay(); prevTradCells = null; prevPagedCells = null; tradFlash = null; pagedFlash = null; curStep = Number(v); renderStep(); }
 
-function renderAdvTable() {
+function syncAdvControl(mainId, val) {
+  document.getElementById(mainId).value = val;
+  refreshAdvTable();
+}
+
+async function refreshAdvTable() {
+  const btn = document.getElementById("refreshAdvBtn");
+  const statusEl = document.getElementById("advStatusText");
+  btn.disabled = true;
+  btn.textContent = "Refreshing...";
+  statusEl.textContent = "Recomputing Recompute vs. CPU Swap vs. Prefix Sharing policies...";
+  try {
+    await loadSim();
+    renderAdvTable(true);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Refresh Table";
+  }
+}
+
+function renderAdvTable(flash = false) {
   const a = simData.advanced;
+  const p = simData.params;
   const rows = [
     ["Paged (Recompute on preemption)", a.recompute],
     ["Paged + CPU Swap Preemption", a.swap],
-    [`Paged + CPU Swap + Prefix Sharing (${simData.params.prefix_len})`, a.swap_prefix],
+    [`Paged + CPU Swap + Prefix Sharing (${p.prefix_len})`, a.swap_prefix],
   ];
+  const cls = flash ? ' class="adv-updated"' : '';
   document.getElementById("advTableBody").innerHTML = rows.map(([name, r]) => `
-    <tr>
+    <tr${cls}>
       <td><b>${name}</b></td>
       <td class="num">${r.steps}</td>
       <td class="num">${r.avg_wait}</td>
@@ -1359,6 +1406,10 @@ function renderAdvTable() {
       <td class="num">${r.prefix_block_hits}</td>
     </tr>
   `).join("");
+  const now = new Date().toLocaleTimeString([], { hour12: false });
+  const tip = p.n < 200 ? " (Tip: select Workload = 200 requests to see heavy memory pressure & large Swap vs. Recompute gains)" : "";
+  document.getElementById("advStatusText").textContent =
+    `Active Config: ${p.n} requests · Capacity ${p.capacity} · Block B=${p.block} · Prefix ${p.prefix_len} · Updated ${now}${tip}`;
 }
 
 function applyGpuPayload(payload) {
